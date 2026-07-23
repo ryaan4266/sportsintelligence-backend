@@ -1,0 +1,109 @@
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal
+
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Numeric, String, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.database import Base
+
+
+class Team(Base):
+    __tablename__ = "teams"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    city: Mapped[str] = mapped_column(String(100), nullable=False)
+    abbreviation: Mapped[str] = mapped_column(String(5), nullable=False, unique=True, index=True)
+    conference: Mapped[str] = mapped_column(String(50), nullable=False)
+    division: Mapped[str] = mapped_column(String(50), nullable=False)
+
+    players: Mapped[list[Player]] = relationship(back_populates="team")
+    home_games: Mapped[list[Game]] = relationship(
+        back_populates="home_team",
+        foreign_keys="Game.home_team_id",
+    )
+    away_games: Mapped[list[Game]] = relationship(
+        back_populates="away_team",
+        foreign_keys="Game.away_team_id",
+    )
+
+
+class Player(Base):
+    __tablename__ = "players"
+    __table_args__ = (
+        UniqueConstraint("team_id", "jersey_number", name="uq_players_team_jersey_number"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    team_id: Mapped[int] = mapped_column(ForeignKey("teams.id"), nullable=False, index=True)
+    first_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    last_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    position: Mapped[str] = mapped_column(String(20), nullable=False)
+    jersey_number: Mapped[int] = mapped_column(nullable=False)
+
+    team: Mapped[Team] = relationship(back_populates="players")
+    stats: Mapped[list[PlayerGameStat]] = relationship(back_populates="player")
+
+
+class Game(Base):
+    __tablename__ = "games"
+    __table_args__ = (
+        UniqueConstraint("home_team_id", "away_team_id", "game_date", name="uq_games_matchup_date"),
+        CheckConstraint("home_team_id != away_team_id", name="ck_games_different_teams"),
+        CheckConstraint(
+            "home_score IS NULL OR home_score >= 0",
+            name="ck_games_home_score_non_negative",
+        ),
+        CheckConstraint(
+            "away_score IS NULL OR away_score >= 0",
+            name="ck_games_away_score_non_negative",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    home_team_id: Mapped[int] = mapped_column(ForeignKey("teams.id"), nullable=False, index=True)
+    away_team_id: Mapped[int] = mapped_column(ForeignKey("teams.id"), nullable=False, index=True)
+    home_score: Mapped[int | None] = mapped_column(nullable=True)
+    away_score: Mapped[int | None] = mapped_column(nullable=True)
+    game_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(30), nullable=False)
+
+    home_team: Mapped[Team] = relationship(
+        back_populates="home_games",
+        foreign_keys=[home_team_id],
+    )
+    away_team: Mapped[Team] = relationship(
+        back_populates="away_games",
+        foreign_keys=[away_team_id],
+    )
+    player_stats: Mapped[list[PlayerGameStat]] = relationship(back_populates="game")
+
+
+class PlayerGameStat(Base):
+    __tablename__ = "player_game_stats"
+    __table_args__ = (
+        UniqueConstraint("player_id", "game_id", name="uq_player_game_stats_player_game"),
+        CheckConstraint("points >= 0", name="ck_player_game_stats_points_non_negative"),
+        CheckConstraint("rebounds >= 0", name="ck_player_game_stats_rebounds_non_negative"),
+        CheckConstraint("assists >= 0", name="ck_player_game_stats_assists_non_negative"),
+        CheckConstraint("steals >= 0", name="ck_player_game_stats_steals_non_negative"),
+        CheckConstraint("blocks >= 0", name="ck_player_game_stats_blocks_non_negative"),
+        CheckConstraint("turnovers >= 0", name="ck_player_game_stats_turnovers_non_negative"),
+        CheckConstraint("minutes >= 0", name="ck_player_game_stats_minutes_non_negative"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    player_id: Mapped[int] = mapped_column(ForeignKey("players.id"), nullable=False, index=True)
+    game_id: Mapped[int] = mapped_column(ForeignKey("games.id"), nullable=False, index=True)
+    points: Mapped[int] = mapped_column(nullable=False, default=0)
+    rebounds: Mapped[int] = mapped_column(nullable=False, default=0)
+    assists: Mapped[int] = mapped_column(nullable=False, default=0)
+    steals: Mapped[int] = mapped_column(nullable=False, default=0)
+    blocks: Mapped[int] = mapped_column(nullable=False, default=0)
+    turnovers: Mapped[int] = mapped_column(nullable=False, default=0)
+    minutes: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=0)
+
+    player: Mapped[Player] = relationship(back_populates="stats")
+    game: Mapped[Game] = relationship(back_populates="player_stats")

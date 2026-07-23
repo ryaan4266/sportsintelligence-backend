@@ -1,0 +1,81 @@
+from sqlalchemy import select
+from sqlalchemy.orm import Session, joinedload, selectinload
+
+from app.models import Game, Player, PlayerGameStat, Team
+
+
+class SportsRecordNotFound(LookupError):
+    def __init__(self, entity_name: str, entity_id: int) -> None:
+        self.entity_name = entity_name
+        self.entity_id = entity_id
+        super().__init__(f"{entity_name} {entity_id} not found")
+
+
+def list_teams(db: Session) -> list[Team]:
+    statement = select(Team).order_by(Team.city, Team.name)
+    return list(db.scalars(statement).all())
+
+
+def get_team(db: Session, team_id: int) -> Team:
+    statement = (
+        select(Team)
+        .options(selectinload(Team.players))
+        .where(Team.id == team_id)
+    )
+    team = db.scalars(statement).one_or_none()
+    if team is None:
+        raise SportsRecordNotFound("Team", team_id)
+
+    team.players.sort(key=lambda player: (player.last_name, player.first_name, player.id))
+    return team
+
+
+def list_players(db: Session) -> list[Player]:
+    statement = (
+        select(Player)
+        .options(joinedload(Player.team))
+        .order_by(Player.last_name, Player.first_name, Player.id)
+    )
+    return list(db.scalars(statement).all())
+
+
+def get_player(db: Session, player_id: int) -> Player:
+    statement = (
+        select(Player)
+        .options(joinedload(Player.team))
+        .where(Player.id == player_id)
+    )
+    player = db.scalars(statement).one_or_none()
+    if player is None:
+        raise SportsRecordNotFound("Player", player_id)
+
+    return player
+
+
+def list_games(db: Session) -> list[Game]:
+    statement = (
+        select(Game)
+        .options(joinedload(Game.home_team), joinedload(Game.away_team))
+        .order_by(Game.game_date, Game.id)
+    )
+    return list(db.scalars(statement).all())
+
+
+def get_game(db: Session, game_id: int) -> Game:
+    statement = (
+        select(Game)
+        .options(
+            joinedload(Game.home_team),
+            joinedload(Game.away_team),
+            selectinload(Game.player_stats)
+            .joinedload(PlayerGameStat.player)
+            .joinedload(Player.team),
+        )
+        .where(Game.id == game_id)
+    )
+    game = db.scalars(statement).one_or_none()
+    if game is None:
+        raise SportsRecordNotFound("Game", game_id)
+
+    game.player_stats.sort(key=lambda stat: (stat.player.team_id, stat.player.last_name, stat.player_id))
+    return game

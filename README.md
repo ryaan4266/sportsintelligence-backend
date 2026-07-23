@@ -22,15 +22,25 @@ app/
   main.py              FastAPI app setup, CORS, and route registration
   config.py            Environment variable loading and app settings
   database.py          SQLAlchemy engine, session, Base, and get_db dependency
-  models/              Future SQLAlchemy database models
+  models/              SQLAlchemy database models
     __init__.py
-  schemas/             Future Pydantic request and response schemas
+    sports.py          Team, player, game, and player stat models
+  schemas/             Pydantic request and response schemas
     __init__.py
+    sports.py          Sports domain schemas
+  queries/             Read query modules
+    __init__.py
+    sports.py          Sports read queries, eager loading, ordering, and not-found behavior
   routes/              API route modules
     __init__.py
+    games.py           GET /games and GET /games/{game_id}
     health.py          GET /health endpoint
+    players.py         GET /players and GET /players/{player_id}
+    teams.py           GET /teams and GET /teams/{team_id}
   services/            Future business logic helpers
     __init__.py
+scripts/
+  seed_sports_data.py  Idempotent fictional basketball seed data
 requirements.txt      Python dependencies for this backend
 .env.example          Example environment variables
 README.md             Local setup instructions
@@ -132,9 +142,37 @@ Expected response:
 }
 ```
 
+### 7. Seed Sports Data
+
+This repository does not currently include Alembic migrations. The seed script uses
+the existing SQLAlchemy metadata and database session setup to create the current
+tables, then upserts fictional basketball data idempotently.
+
+```bash
+python -m scripts.seed_sports_data
+```
+
+The read API includes:
+
+```text
+GET /teams
+GET /teams/{team_id}
+GET /players
+GET /players/{player_id}
+GET /games
+GET /games/{game_id}
+```
+
+### 8. Run Tests
+
+```bash
+pytest
+```
+
 ## Notes
 
 - This repo is backend-only.
 - The frontend runs separately and should use the backend API URL.
 - `FRONTEND_URL` controls which frontend origin is allowed by CORS.
-- This is Phase 1 setup only. Authentication, sports models, analytics, Redis, WebSockets, AI, testing, Docker, and deployment are intentionally not included yet.
+- Alembic is not configured yet, so a proper migration system remains follow-up work before production database changes.
+- Authentication, analytics, Redis, WebSockets, AI, Docker, and deployment are intentionally not included yet.
