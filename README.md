@@ -85,7 +85,8 @@ cp .env.example .env
 Open `.env` and update the values if needed:
 
 ```env
-DATABASE_URL=postgresql://postgres:password@localhost:5432/athena_sports
+APP_ENV=development
+DATABASE_URL=postgresql://<user>:<password>@localhost:5432/athena_sports
 FRONTEND_URL=http://localhost:5173
 ```
 
@@ -102,7 +103,7 @@ athena_sports
 The default local connection string expects:
 
 ```text
-postgresql://postgres:password@localhost:5432/athena_sports
+postgresql://localhost:5432/athena_sports
 ```
 
 Update `DATABASE_URL` in `.env` if your PostgreSQL username, password, host, port, or database name is different.
