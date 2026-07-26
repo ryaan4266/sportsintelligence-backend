@@ -29,3 +29,15 @@ def test_database_url_is_required_outside_development(monkeypatch: pytest.Monkey
 
     with pytest.raises(RuntimeError, match="DATABASE_URL must be set"):
         _ = settings.database_url
+
+
+def test_live_game_limits_are_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LIVE_GAME_MAX_ACTIVE_GAMES", "12")
+    monkeypatch.setenv("LIVE_GAME_MAX_CLIENTS_PER_GAME", "34")
+    monkeypatch.setenv("LIVE_GAME_SEND_TIMEOUT_SECONDS", "0.25")
+
+    settings = Settings()
+
+    assert settings.live_game_max_active_games == 12
+    assert settings.live_game_max_clients_per_game == 34
+    assert settings.live_game_send_timeout_seconds == 0.25

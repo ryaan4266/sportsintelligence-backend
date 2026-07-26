@@ -2,7 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 StatCategory = Literal["points", "rebounds", "assists", "steals", "blocks"]
@@ -167,3 +167,33 @@ class GameAnalyticsResponse(BaseModel):
     top_scorer: PlayerStatLeader | None
     biggest_individual_statistical_advantage: StatisticalAdvantage | None
     team_comparison: TeamComparisonSummary
+
+
+class LivePlayerStatChange(BaseModel):
+    player_id: int
+    player_name: str
+    team_id: int
+    points_delta: int = Field(default=0, ge=0)
+    rebounds_delta: int = Field(default=0, ge=0)
+    assists_delta: int = Field(default=0, ge=0)
+    steals_delta: int = Field(default=0, ge=0)
+    blocks_delta: int = Field(default=0, ge=0)
+    turnovers_delta: int = Field(default=0, ge=0)
+    points_total: int = Field(default=0, ge=0)
+    rebounds_total: int = Field(default=0, ge=0)
+    assists_total: int = Field(default=0, ge=0)
+    steals_total: int = Field(default=0, ge=0)
+    blocks_total: int = Field(default=0, ge=0)
+    turnovers_total: int = Field(default=0, ge=0)
+
+
+class LiveGameUpdate(BaseModel):
+    game_id: int
+    quarter: int = Field(ge=1, le=4)
+    time_remaining: str
+    home_score: int = Field(ge=0)
+    away_score: int = Field(ge=0)
+    recent_event: str
+    momentum_value: float = Field(ge=-100, le=100)
+    player_stat_changes: list[LivePlayerStatChange]
+    status: str
