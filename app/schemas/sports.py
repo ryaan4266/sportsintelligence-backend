@@ -1,7 +1,11 @@
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
+
+
+StatCategory = Literal["points", "rebounds", "assists", "steals", "blocks"]
 
 
 class TeamBase(BaseModel):
@@ -106,3 +110,60 @@ class PlayerGameStatResponse(PlayerGameStatBase):
 
 class GameDetailResponse(GameResponse):
     player_stats: list[PlayerGameStatResponse]
+
+
+class TeamAnalyticsResponse(BaseModel):
+    team_id: int
+    games_played: int
+    total_wins: int
+    total_losses: int
+    win_percentage: float
+    average_points_scored: float
+    average_points_allowed: float
+    average_point_differential: float
+
+
+class PlayerAnalyticsResponse(BaseModel):
+    player_id: int
+    games_played: int
+    points_per_game: float
+    rebounds_per_game: float
+    assists_per_game: float
+    steals_per_game: float
+    turnovers_per_game: float
+    recent_five_points_per_game: float
+
+
+class PlayerAnalyticsLeader(BaseModel):
+    player_id: int
+    player_name: str
+    team_id: int
+
+
+class PlayerStatLeader(PlayerAnalyticsLeader):
+    category: StatCategory
+    value: int
+
+
+class StatisticalAdvantage(BaseModel):
+    category: StatCategory
+    leading_player: PlayerAnalyticsLeader
+    leading_value: int
+    runner_up_value: int
+    advantage_margin: int
+
+
+class TeamComparisonSummary(BaseModel):
+    home_team_id: int
+    away_team_id: int
+    home_team_points: int | None
+    away_team_points: int | None
+    winning_team_id: int | None
+    final_point_differential: int | None
+
+
+class GameAnalyticsResponse(BaseModel):
+    game_id: int
+    top_scorer: PlayerStatLeader | None
+    biggest_individual_statistical_advantage: StatisticalAdvantage | None
+    team_comparison: TeamComparisonSummary

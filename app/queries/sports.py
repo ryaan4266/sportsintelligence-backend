@@ -30,6 +30,20 @@ def get_team(db: Session, team_id: int) -> Team:
     return team
 
 
+def list_completed_games_for_team(db: Session, team_id: int) -> list[Game]:
+    statement = (
+        select(Game)
+        .options(joinedload(Game.home_team), joinedload(Game.away_team))
+        .where(
+            (Game.home_team_id == team_id) | (Game.away_team_id == team_id),
+            Game.home_score.is_not(None),
+            Game.away_score.is_not(None),
+        )
+        .order_by(Game.game_date, Game.id)
+    )
+    return list(db.scalars(statement).all())
+
+
 def list_players(db: Session) -> list[Player]:
     statement = (
         select(Player)
@@ -50,6 +64,17 @@ def get_player(db: Session, player_id: int) -> Player:
         raise SportsRecordNotFound("Player", player_id)
 
     return player
+
+
+def list_player_game_stats(db: Session, player_id: int) -> list[PlayerGameStat]:
+    statement = (
+        select(PlayerGameStat)
+        .join(PlayerGameStat.game)
+        .options(joinedload(PlayerGameStat.game), joinedload(PlayerGameStat.player))
+        .where(PlayerGameStat.player_id == player_id)
+        .order_by(Game.game_date.desc(), Game.id.desc())
+    )
+    return list(db.scalars(statement).all())
 
 
 def list_games(db: Session) -> list[Game]:
