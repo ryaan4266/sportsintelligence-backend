@@ -41,3 +41,46 @@ def test_live_game_limits_are_configurable(monkeypatch: pytest.MonkeyPatch) -> N
     assert settings.live_game_max_active_games == 12
     assert settings.live_game_max_clients_per_game == 34
     assert settings.live_game_send_timeout_seconds == 0.25
+
+
+def test_ai_configuration_is_optional(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    settings = Settings()
+
+    assert settings.openai_api_key is None
+
+
+def test_ai_configuration_uses_environment_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("OPENAI_MODEL", "test-model")
+    monkeypatch.setenv("AI_REQUEST_TIMEOUT_SECONDS", "2.5")
+    monkeypatch.setenv("AI_MAX_OUTPUT_TOKENS", "750")
+    monkeypatch.setenv("AI_MAX_CONCURRENT_REQUESTS", "3")
+
+    settings = Settings()
+
+    assert settings.openai_api_key == "test-key"
+    assert settings.openai_model == "test-model"
+    assert settings.ai_request_timeout_seconds == 2.5
+    assert settings.ai_max_output_tokens == 750
+    assert settings.ai_max_concurrent_requests == 3
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("AI_REQUEST_TIMEOUT_SECONDS", "0"),
+        ("AI_MAX_OUTPUT_TOKENS", "99"),
+        ("AI_MAX_CONCURRENT_REQUESTS", "0"),
+    ],
+)
+def test_ai_configuration_rejects_out_of_range_values(
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    value: str,
+) -> None:
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValueError, match=name):
+        Settings()

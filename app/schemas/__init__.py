@@ -1,3 +1,10 @@
+from app.schemas.ai import (
+    CurrentScore,
+    GameAnalysisRequest,
+    GameAnalysisResponse,
+    PlayerStatistics,
+    TeamStatistics,
+)
 from app.schemas.sports import (
     GameCreate,
     GameAnalyticsResponse,
@@ -26,6 +33,9 @@ from app.schemas.sports import (
 )
 
 __all__ = [
+    "CurrentScore",
+    "GameAnalysisRequest",
+    "GameAnalysisResponse",
     "GameCreate",
     "GameAnalyticsResponse",
     "GameDetailResponse",
@@ -40,11 +50,13 @@ __all__ = [
     "PlayerGameStatCreate",
     "PlayerGameStatResponse",
     "PlayerStatLeader",
+    "PlayerStatistics",
     "PlayerResponse",
     "PlayerSummary",
     "StatCategory",
     "StatisticalAdvantage",
     "TeamAnalyticsResponse",
+    "TeamStatistics",
     "TeamCreate",
     "TeamComparisonSummary",
     "TeamDetailResponse",

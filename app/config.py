@@ -7,10 +7,59 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
+def _bounded_float_setting(
+    name: str,
+    default: float,
+    *,
+    minimum: float,
+    maximum: float,
+) -> float:
+    value = float(os.getenv(name, str(default)))
+    if not minimum <= value <= maximum:
+        raise ValueError(f"{name} must be between {minimum} and {maximum}")
+    return value
+
+
+def _bounded_int_setting(
+    name: str,
+    default: int,
+    *,
+    minimum: int,
+    maximum: int,
+) -> int:
+    value = int(os.getenv(name, str(default)))
+    if not minimum <= value <= maximum:
+        raise ValueError(f"{name} must be between {minimum} and {maximum}")
+    return value
+
+
 class Settings:
     def __init__(self) -> None:
         self.environment = os.getenv("APP_ENV", "development")
         self.frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173")
+        openai_api_key = os.getenv("OPENAI_API_KEY", "").strip()
+        self.openai_api_key = openai_api_key or None
+        self.openai_model = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
+        if not self.openai_model:
+            raise ValueError("OPENAI_MODEL must not be empty")
+        self.ai_request_timeout_seconds = _bounded_float_setting(
+            "AI_REQUEST_TIMEOUT_SECONDS",
+            10.0,
+            minimum=0.1,
+            maximum=60.0,
+        )
+        self.ai_max_output_tokens = _bounded_int_setting(
+            "AI_MAX_OUTPUT_TOKENS",
+            1_000,
+            minimum=100,
+            maximum=4_096,
+        )
+        self.ai_max_concurrent_requests = _bounded_int_setting(
+            "AI_MAX_CONCURRENT_REQUESTS",
+            8,
+            minimum=1,
+            maximum=100,
+        )
         self.live_game_max_active_games = int(os.getenv("LIVE_GAME_MAX_ACTIVE_GAMES", "100"))
         self.live_game_max_clients_per_game = int(
             os.getenv("LIVE_GAME_MAX_CLIENTS_PER_GAME", "250")

@@ -32,12 +32,15 @@ app/
     __init__.py
     sports.py          Sports read queries, eager loading, ordering, and not-found behavior
   routes/              API route modules
+    ai.py               POST /ai/game-analysis
     __init__.py
     games.py           GET /games and GET /games/{game_id}
     health.py          GET /health endpoint
     players.py         GET /players and GET /players/{player_id}
     teams.py           GET /teams and GET /teams/{team_id}
   services/            Future business logic helpers
+    ai_provider.py      Replaceable AI provider adapter
+    ai_service.py       Game-analysis orchestration and local fallback
     __init__.py
 scripts/
   seed_sports_data.py  Idempotent fictional basketball seed data
@@ -164,6 +167,21 @@ GET /games
 GET /games/{game_id}
 ```
 
+The AI analyst API includes:
+
+```text
+POST /ai/game-analysis
+```
+
+It accepts a structured score, recent events, team statistics, and player statistics.
+When `OPENAI_API_KEY` is unset—or the configured provider fails—the same endpoint
+returns a deterministic, statistics-aware local analysis. Provider failures are not
+exposed to API clients.
+
+Before production deployment, place the API behind the project's authentication and
+API-gateway controls. The gateway must enforce request-body limits and per-client rate
+limits; those deployment concerns are intentionally outside this backend phase.
+
 ### 8. Run Tests
 
 ```bash
@@ -176,4 +194,4 @@ pytest
 - The frontend runs separately and should use the backend API URL.
 - `FRONTEND_URL` controls which frontend origin is allowed by CORS.
 - Alembic is not configured yet, so a proper migration system remains follow-up work before production database changes.
-- Authentication, analytics, Redis, WebSockets, AI, Docker, and deployment are intentionally not included yet.
+- Authentication, Redis, Docker, and deployment are intentionally not included yet.
