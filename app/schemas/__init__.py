@@ -5,6 +5,7 @@ from app.schemas.ai import (
     PlayerStatistics,
     TeamStatistics,
 )
+from app.schemas.auth import TokenResponse, UserLogin, UserRead, UserRegister
 from app.schemas.sports import (
     GameCreate,
     GameAnalyticsResponse,
@@ -62,4 +63,8 @@ __all__ = [
     "TeamDetailResponse",
     "TeamResponse",
     "TeamSummary",
+    "TokenResponse",
+    "UserLogin",
+    "UserRead",
+    "UserRegister",
 ]

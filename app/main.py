@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.routes.ai import router as ai_router
 from app.routes.analytics import router as analytics_router
+from app.routes.auth import router as auth_router
 from app.routes.games import router as games_router
 from app.routes.health import router as health_router
 from app.routes.players import router as players_router
@@ -32,6 +33,7 @@ app.add_middleware(
 )
 
 app.include_router(health_router)
+app.include_router(auth_router)
 app.include_router(ai_router)
 app.include_router(teams_router)
 app.include_router(players_router)

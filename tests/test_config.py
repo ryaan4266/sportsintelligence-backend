@@ -6,6 +6,7 @@ from app.config import Settings
 def test_database_url_uses_environment_value(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DATABASE_URL", "postgresql://app_user@db.example.test/athena")
     monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("JWT_SECRET_KEY", "x" * 32)
 
     settings = Settings()
 
@@ -24,6 +25,7 @@ def test_development_database_url_fallback_has_no_credentials(monkeypatch: pytes
 def test_database_url_is_required_outside_development(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("JWT_SECRET_KEY", "x" * 32)
 
     settings = Settings()
 
@@ -65,6 +67,51 @@ def test_ai_configuration_uses_environment_values(monkeypatch: pytest.MonkeyPatc
     assert settings.ai_request_timeout_seconds == 2.5
     assert settings.ai_max_output_tokens == 750
     assert settings.ai_max_concurrent_requests == 3
+
+
+def test_jwt_configuration_uses_environment_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-only-secret-that-is-long-enough")
+    monkeypatch.setenv("JWT_ALGORITHM", "HS256")
+    monkeypatch.setenv("JWT_ACCESS_TOKEN_EXPIRE_MINUTES", "45")
+
+    settings = Settings()
+
+    assert settings.jwt_secret_key == "test-only-secret-that-is-long-enough"
+    assert settings.jwt_algorithm == "HS256"
+    assert settings.jwt_access_token_expire_minutes == 45
+
+
+def test_jwt_secret_is_required_outside_development(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("JWT_SECRET_KEY", raising=False)
+    monkeypatch.setenv("APP_ENV", "production")
+    with pytest.raises(RuntimeError, match="JWT_SECRET_KEY must be set"):
+        Settings()
+
+
+def test_jwt_secret_rejects_short_configured_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JWT_SECRET_KEY", "too-short")
+
+    with pytest.raises(ValueError, match="JWT_SECRET_KEY"):
+        Settings()
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("JWT_ALGORITHM", "none"),
+        ("JWT_ACCESS_TOKEN_EXPIRE_MINUTES", "0"),
+        ("JWT_ACCESS_TOKEN_EXPIRE_MINUTES", "1441"),
+    ],
+)
+def test_jwt_configuration_rejects_invalid_values(
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    value: str,
+) -> None:
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValueError, match=name):
+        Settings()
 
 
 @pytest.mark.parametrize(

@@ -178,6 +178,20 @@ When `OPENAI_API_KEY` is unset—or the configured provider fails—the same end
 returns a deterministic, statistics-aware local analysis. Provider failures are not
 exposed to API clients.
 
+The authentication API includes:
+
+```text
+POST /auth/register
+POST /auth/login
+GET /auth/me
+```
+
+Passwords are stored as salted Argon2id hashes. Login returns an expiring HS256 JWT
+access token for use as `Authorization: Bearer <token>`. Configure a random
+`JWT_SECRET_KEY` of at least 32 characters outside development; see `.env.example`
+for all JWT settings. Development generates an ephemeral process-local secret when
+none is configured.
+
 Before production deployment, place the API behind the project's authentication and
 API-gateway controls. The gateway must enforce request-body limits and per-client rate
 limits; those deployment concerns are intentionally outside this backend phase.
@@ -194,4 +208,4 @@ pytest
 - The frontend runs separately and should use the backend API URL.
 - `FRONTEND_URL` controls which frontend origin is allowed by CORS.
 - Alembic is not configured yet, so a proper migration system remains follow-up work before production database changes.
-- Authentication, Redis, Docker, and deployment are intentionally not included yet.
+- Refresh tokens, advanced authorization, Redis, Docker, and deployment are intentionally not included yet.
