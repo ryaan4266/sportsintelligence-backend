@@ -6,7 +6,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.database import Base, SessionLocal, engine
+from app.database import SessionLocal
 from app.models import Game, Player, PlayerGameStat, Team
 
 
@@ -247,7 +247,6 @@ def upsert_stats(db: Session, games: list[Game]) -> int:
 
 
 def seed() -> None:
-    Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         teams_by_abbreviation = upsert_teams(db)
         players_by_team_jersey = upsert_players(db, teams_by_abbreviation)

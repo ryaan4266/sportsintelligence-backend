@@ -9,6 +9,7 @@ The frontend runs separately from this backend.
 - Python
 - FastAPI
 - SQLAlchemy
+- Alembic
 - PostgreSQL
 - Pydantic
 - python-dotenv
@@ -44,6 +45,8 @@ app/
     __init__.py
 scripts/
   seed_sports_data.py  Idempotent fictional basketball seed data
+alembic/               Version-controlled database schema migrations
+alembic.ini            Alembic configuration (database URL comes from app settings)
 requirements.txt      Python dependencies for this backend
 .env.example          Example environment variables
 README.md             Local setup instructions
@@ -109,9 +112,38 @@ The default local connection string expects:
 postgresql://localhost:5432/athena_sports
 ```
 
-Update `DATABASE_URL` in `.env` if your PostgreSQL username, password, host, port, or database name is different.
+Update `DATABASE_URL` in `.env` if your PostgreSQL username, password, host, port, or
+database name is different.
 
-### 5. Run the Server
+### 5. Apply Database Migrations
+
+Schema evolution is an explicit operational step. Alembic reads the same
+`DATABASE_URL` used by the application; credentials are not stored in
+`alembic.ini`.
+
+```bash
+alembic upgrade head
+```
+
+Useful inspection commands are:
+
+```bash
+alembic current
+alembic history
+```
+
+The API does not run migrations or create tables on startup.
+
+### 6. Seed Sports Data (Optional)
+
+After migrations have created the schema, the idempotent seed command inserts or
+updates the fictional development data. It does not create, drop, or migrate tables.
+
+```bash
+python -m scripts.seed_sports_data
+```
+
+### 7. Run the Server
 
 ```bash
 uvicorn app.main:app --reload
@@ -123,7 +155,7 @@ The backend should start at:
 http://127.0.0.1:8000
 ```
 
-### 6. Test the Health Endpoint
+### 8. Test the Health Endpoint
 
 Visit this URL in your browser:
 
@@ -144,16 +176,6 @@ Expected response:
   "status": "ok",
   "service": "Athena Sports Intelligence API"
 }
-```
-
-### 7. Seed Sports Data
-
-This repository does not currently include Alembic migrations. The seed script uses
-the existing SQLAlchemy metadata and database session setup to create the current
-tables, then upserts fictional basketball data idempotently.
-
-```bash
-python -m scripts.seed_sports_data
 ```
 
 The read API includes:
@@ -196,16 +218,85 @@ Before production deployment, place the API behind the project's authentication 
 API-gateway controls. The gateway must enforce request-body limits and per-client rate
 limits; those deployment concerns are intentionally outside this backend phase.
 
-### 8. Run Tests
+### 9. Run Tests
 
 ```bash
 pytest
 ```
+
+## Database Migration Workflow
+
+The normal setup sequence is: create a PostgreSQL database, configure
+`DATABASE_URL`, run `alembic upgrade head`, optionally seed data, and start FastAPI.
+
+After changing an ORM model, create a candidate revision from the project root:
+
+```bash
+alembic revision --autogenerate -m "describe the schema change"
+```
+
+Autogenerate is a starting point, not an approval step. Review the generated upgrade
+and downgrade operations, names, types, constraints, indexes, defaults, data impact,
+and operation order before running or committing the revision. Test both directions
+against a disposable database. Use `alembic downgrade <previous_revision>` only after
+reviewing the revision's data-loss implications; downgrading the baseline to `base`
+drops all Athena tables.
+
+### Safely adopt an existing development database
+
+The baseline revision creates the complete current schema: `teams`, `players`,
+`games`, `player_game_stats`, and `users`. It must not be upgraded normally onto an
+unversioned database where those tables already exist, because creation would fail.
+
+For a local database previously created with `Base.metadata.create_all()`, first make
+a backup and point `DATABASE_URL` at that database. Then use Athena's read-only
+comparison command to verify that its schema already matches the current ORM metadata,
+including column types and server defaults:
+
+```bash
+python -m scripts.verify_database_schema
+```
+
+Only when that command reports
+`Database schema matches the current Athena ORM metadata.` and you have confirmed all
+five application tables, constraints, and indexes are present should you adopt the
+existing schema without running DDL:
+
+```bash
+alembic stamp head
+alembic current
+alembic check
+```
+
+`stamp` records the revision only; it does not inspect, create, or repair schema. Do
+not stamp if the comparison reports differences, if `users` is missing, or if the
+database is only partially initialized. (`alembic check` itself requires a versioned,
+up-to-date database, so it is intentionally run only after adoption.) In that case,
+stop and review the differences or migrate into a fresh database rather than guessing.
+A fresh empty database always uses `alembic upgrade head`, never `stamp`.
+
+### Index and constraint rationale
+
+The baseline preserves the indexes already justified by Athena's queries:
+
+- `players.team_id` supports team roster loading beyond the players primary key.
+- `games.home_team_id` and `games.away_team_id` support either-side team game filters;
+  the matchup unique constraint cannot efficiently serve both predicates alone.
+- `games.game_date` supports the application's chronological game ordering.
+- `player_game_stats.player_id` and `.game_id` support player histories and game stat
+  loading; the composite uniqueness rule cannot replace both access paths.
+- The unique `users.email` index both enforces one account per normalized email and
+  supports login lookup, so a redundant second email index is intentionally omitted.
+
+Each index speeds its read path at the cost of additional storage and work on writes.
+No additional speculative indexes were added.
 
 ## Notes
 
 - This repo is backend-only.
 - The frontend runs separately and should use the backend API URL.
 - `FRONTEND_URL` controls which frontend origin is allowed by CORS.
-- Alembic is not configured yet, so a proper migration system remains follow-up work before production database changes.
-- Refresh tokens, advanced authorization, Redis, Docker, and deployment are intentionally not included yet.
+- Production and development schema changes are managed explicitly with Alembic;
+  isolated tests may still create disposable SQLite schemas directly.
+- Refresh tokens, advanced authorization, Redis, Docker, and deployment are
+  intentionally not included yet.
