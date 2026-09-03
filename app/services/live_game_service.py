@@ -8,11 +8,11 @@ from typing import Literal
 
 from fastapi import WebSocket
 from sqlalchemy import select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, selectinload, with_loader_criteria
 from starlette.websockets import WebSocketDisconnect
 
 from app.config import settings
-from app.models import Game, PlayerGameStat, Team
+from app.models import Game, Player, PlayerGameStat, Team
 from app.queries import SportsRecordNotFound
 from app.schemas import LiveGameUpdate, LivePlayerStatChange
 
@@ -408,6 +408,7 @@ class LiveGameService:
                 selectinload(Game.home_team).selectinload(Team.players),
                 selectinload(Game.away_team).selectinload(Team.players),
                 selectinload(Game.player_stats).selectinload(PlayerGameStat.player),
+                with_loader_criteria(Player, Player.is_active.is_(True)),
             )
             .where(Game.id == game_id)
         )

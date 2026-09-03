@@ -43,8 +43,10 @@ app/
     ai_provider.py      Replaceable AI provider adapter
     ai_service.py       Game-analysis orchestration and local fallback
     __init__.py
+  providers/nba/       Provider-neutral NBA contract and BALLDONTLIE adapter
 scripts/
   seed_sports_data.py  Idempotent fictional basketball seed data
+  sync_nba_data.py     Explicit, bounded real-NBA synchronization CLI
 alembic/               Version-controlled database schema migrations
 alembic.ini            Alembic configuration (database URL comes from app settings)
 requirements.txt      Python dependencies for this backend
@@ -94,6 +96,10 @@ Open `.env` and update the values if needed:
 APP_ENV=development
 DATABASE_URL=postgresql://<user>:<password>@localhost:5432/athena_sports
 FRONTEND_URL=http://localhost:5173
+NBA_DATA_PROVIDER=balldontlie
+BALLDONTLIE_API_KEY=
+BALLDONTLIE_BASE_URL=https://api.balldontlie.io
+NBA_API_TIMEOUT_SECONDS=10.0
 ```
 
 Do not commit private database credentials.
@@ -290,6 +296,134 @@ The baseline preserves the indexes already justified by Athena's queries:
 
 Each index speeds its read path at the cost of additional storage and work on writes.
 No additional speculative indexes were added.
+
+## Real NBA Data Synchronization
+
+Athena's first NBA provider is
+[BALLDONTLIE](https://docs.balldontlie.io/). Provider HTTP payloads are parsed and
+normalized behind the `NBAProvider` contract before reaching synchronization or
+database code. The SQLAlchemy models, analytics, REST routes, AI analyst, and frontend
+never consume raw BALLDONTLIE JSON and never need the provider API key.
+
+Configure the backend environment:
+
+```env
+NBA_DATA_PROVIDER=balldontlie
+BALLDONTLIE_API_KEY=<your-backend-only-key>
+BALLDONTLIE_BASE_URL=https://api.balldontlie.io
+NBA_API_TIMEOUT_SECONDS=10.0
+```
+
+The key is optional during application startup and tests. It is required only when a
+sync command constructs the provider client. The standard `players` command uses the
+free-tier `/v1/players` catalog endpoint. BALLDONTLIE currently requires a paid tier
+for player stats; consult its current account-tier documentation before running
+`stats` or `all`.
+
+### Apply the Phase 7B schema
+
+Review revision `20260902_02` and back up a populated database before applying it:
+
+```bash
+alembic current
+alembic history
+alembic upgrade head
+alembic check
+```
+
+The revision adds provider-scoped external identifiers to teams, players, and games.
+Players also gain active-roster state and nullable team/jersey fields so free agents
+and missing jersey values are representable. Local primary keys remain independent
+from provider IDs. The old team/jersey uniqueness rule is removed because historical
+players are retained and NBA jersey numbers are reused. Player stat rows retain their
+game-time team so historical analytics remain correct after trades.
+
+Downgrading `20260902_02` requires every player to have a team and jersey number and
+requires team/jersey pairs to be unique. Review or clean real roster data before such
+a downgrade; never test it against the normal populated database.
+
+### Run controlled synchronization
+
+Teams must exist before the player catalog or games; players and games must exist
+before stats. The `all` command applies that order. Game and stat ranges are inclusive
+and limited to 31 days per invocation, preventing accidental full-history downloads.
+
+```bash
+python -m scripts.sync_nba_data teams
+python -m scripts.sync_nba_data players
+python -m scripts.sync_nba_data games --start-date 2026-01-01 --end-date 2026-01-07
+python -m scripts.sync_nba_data stats --start-date 2026-01-01 --end-date 2026-01-07
+python -m scripts.sync_nba_data all --start-date 2026-01-01 --end-date 2026-01-07
+```
+
+Every command reports created, updated, and skipped counts. Repeating an identical
+sync does not create duplicates. The repository's verified free-tier contract does
+not include a supported team filter for `/v1/players`, so the player command follows
+the complete cursor-paginated catalog without sending undocumented query parameters.
+It logs page and normalized-record progress. A rate-limited request is retried in
+place up to three times, using a valid numeric or HTTP-date `Retry-After` value (up to
+five minutes) and otherwise a bounded 1/2/4-second fallback. Provider retrieval and
+all retry waits finish before database access begins.
+
+The free player-catalog sync preserves `is_active`
+for existing players because `/v1/players` is not an authoritative active-roster
+source; catalog-only new players are conservatively stored inactive, and catalog
+omissions never deactivate anyone. The separately retained active-roster operation
+may mark absent players inactive only after a verified-complete, non-empty snapshot.
+Neither operation deletes historical players. Records whose required team, player, or
+game has not been synced are skipped rather than guessed. Provider retrieval finishes
+before database writes, and each resource operation commits atomically or rolls back.
+
+Malformed provider responses identify the validation layer without printing response
+payloads or headers. Player-record failures include the endpoint, one-based page,
+zero-based record index, safely recoverable external player ID, failing field path,
+and validation reason. Pagination failures identify the metadata field and value type
+while retaining strict cursor and completeness checks. Embedded player-team objects
+only require the optional team ID used by Athena; unrelated historical team metadata
+may be absent or null. Player ID, first name, and last name remain required.
+BALLDONTLIE terminal pages may return `next_cursor` as null or omit it; both stop only
+after every validated record on that page has been added to the in-memory catalog.
+The metadata object and `per_page` remain required, and present non-null cursors must
+still be strict positive integers that have not appeared earlier in the request stream.
+
+BALLDONTLIE's lifecycle states are normalized to Athena values. `final` becomes
+`completed`; scheduled and in-progress states retain those names; postponed, delayed,
+suspended, canceled, and unknown states remain explicit. `abandoned` is conservatively
+stored as `canceled`. If a game has no tip-off timestamp, its provider date is stored
+as midnight UTC. Missing box-score values and no-minutes values are stored as zero
+within Athena's existing stat schema.
+
+### Move from demo data safely
+
+Sync never deletes the fictional seed records. The safest transition is to create a
+new empty PostgreSQL database, run `alembic upgrade head`, and then run a bounded real
+NBA sync. If real data is synced into the existing development database, demo and NBA
+records coexist. Do not infer demo records from names or abbreviations and do not use
+ad-hoc delete commands against a database containing important data.
+
+Existing `/teams`, `/players`, `/games`, game-detail, and analytics routes continue to
+read normalized persisted rows. Team rosters and the player listing show active
+players, while historical players remain available by ID and through stored stats.
+The AI Game Analyst continues to consume Athena request schemas and never calls the NBA
+provider.
+
+The `/ws/games/{game_id}/live` endpoint remains a deterministic simulation. Persisted
+games may now be real NBA games, but provider-backed live WebSocket polling or
+streaming is intentionally not implemented in this phase.
+
+### Provider troubleshooting
+
+- Missing key: set `BALLDONTLIE_API_KEY` in the ignored local `.env` file.
+- HTTP 401/403: verify the key and confirm the account tier can access the requested
+  endpoint. The standard player catalog uses `/v1/players`; player stats may require a
+  paid tier.
+- HTTP 429: Athena honors a valid bounded `Retry-After` value and retries the same
+  page up to three times. Malformed or unusable values use bounded exponential
+  fallback delays. Exhaustion fails without partially persisting the catalog.
+- HTTP 5xx or network outage: retry the bounded command later. The failed resource
+  operation does not commit partial database changes.
+- Skipped records: sync dependencies in order (`teams`, `players`, `games`, `stats`)
+  or use `all`.
 
 ## Notes
 

@@ -61,6 +61,25 @@ class Settings:
             minimum=1,
             maximum=100,
         )
+        self.nba_data_provider = (
+            os.getenv("NBA_DATA_PROVIDER", "balldontlie").strip().lower()
+        )
+        if not self.nba_data_provider:
+            raise ValueError("NBA_DATA_PROVIDER must not be empty")
+        balldontlie_api_key = os.getenv("BALLDONTLIE_API_KEY", "").strip()
+        self.balldontlie_api_key = balldontlie_api_key or None
+        self.balldontlie_base_url = os.getenv(
+            "BALLDONTLIE_BASE_URL",
+            "https://api.balldontlie.io",
+        ).strip().rstrip("/")
+        if not self.balldontlie_base_url:
+            raise ValueError("BALLDONTLIE_BASE_URL must not be empty")
+        self.nba_api_timeout_seconds = _bounded_float_setting(
+            "NBA_API_TIMEOUT_SECONDS",
+            10.0,
+            minimum=0.1,
+            maximum=60.0,
+        )
         self.live_game_max_active_games = int(os.getenv("LIVE_GAME_MAX_ACTIVE_GAMES", "100"))
         self.live_game_max_clients_per_game = int(
             os.getenv("LIVE_GAME_MAX_CLIENTS_PER_GAME", "250")

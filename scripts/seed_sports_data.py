@@ -231,9 +231,14 @@ def upsert_stats(db: Session, games: list[Game]) -> int:
             assists = 1 + ((index * 4 + game.id) % 9)
             stat = stats_by_player_game.get(key)
             if stat is None:
-                stat = PlayerGameStat(player_id=player.id, game_id=game.id)
+                stat = PlayerGameStat(
+                    player_id=player.id,
+                    game_id=game.id,
+                    team_id=player.team_id,
+                )
                 db.add(stat)
                 stats_by_player_game[key] = stat
+            stat.team_id = player.team_id
             stat.points = points
             stat.rebounds = rebounds
             stat.assists = assists

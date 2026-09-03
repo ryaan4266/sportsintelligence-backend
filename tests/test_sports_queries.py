@@ -36,6 +36,19 @@ def test_get_player_loads_team(db_session: Session) -> None:
     assert player.team.city == "Brooklyn"
 
 
+def test_player_lists_and_team_rosters_hide_inactive_players(
+    db_session: Session,
+) -> None:
+    player = get_player(db_session, 1)
+    player.is_active = False
+    db_session.commit()
+    db_session.expire_all()
+
+    assert [item.id for item in list_players(db_session)] == [2]
+    assert get_team(db_session, 1).players == []
+    assert get_player(db_session, 1).last_name == "Carter"
+
+
 def test_list_games_loads_teams_and_orders_by_date(db_session: Session) -> None:
     games = list_games(db_session)
 

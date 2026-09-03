@@ -30,7 +30,7 @@ class PlayerBase(BaseModel):
     first_name: str
     last_name: str
     position: str
-    jersey_number: int
+    jersey_number: int | None
 
 
 class PlayerCreate(PlayerBase):
@@ -41,11 +41,11 @@ class PlayerSummary(PlayerBase):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    team_id: int
+    team_id: int | None
 
 
 class PlayerResponse(PlayerSummary):
-    team: TeamSummary
+    team: TeamSummary | None
 
 
 class PlayerDetailResponse(PlayerResponse):
@@ -105,6 +105,7 @@ class PlayerGameStatResponse(PlayerGameStatBase):
     id: int
     player_id: int
     game_id: int
+    team_id: int | None
     player: PlayerSummary
 
 
@@ -137,7 +138,7 @@ class PlayerAnalyticsResponse(BaseModel):
 class PlayerAnalyticsLeader(BaseModel):
     player_id: int
     player_name: str
-    team_id: int
+    team_id: int | None
 
 
 class PlayerStatLeader(PlayerAnalyticsLeader):

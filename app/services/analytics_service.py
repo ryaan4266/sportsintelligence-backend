@@ -203,7 +203,7 @@ def _player_leader(stat: PlayerGameStat) -> PlayerAnalyticsLeader:
     return PlayerAnalyticsLeader(
         player_id=stat.player_id,
         player_name=f"{stat.player.first_name} {stat.player.last_name}",
-        team_id=stat.player.team_id,
+        team_id=stat.team_id if stat.team_id is not None else stat.player.team_id,
     )
 
 

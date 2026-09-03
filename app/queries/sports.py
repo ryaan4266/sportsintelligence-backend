@@ -1,5 +1,5 @@
 from sqlalchemy import select
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, joinedload, selectinload, with_loader_criteria
 
 from app.models import Game, Player, PlayerGameStat, Team
 
@@ -19,7 +19,10 @@ def list_teams(db: Session) -> list[Team]:
 def get_team(db: Session, team_id: int) -> Team:
     statement = (
         select(Team)
-        .options(selectinload(Team.players))
+        .options(
+            selectinload(Team.players),
+            with_loader_criteria(Player, Player.is_active.is_(True)),
+        )
         .where(Team.id == team_id)
     )
     team = db.scalars(statement).one_or_none()
@@ -36,6 +39,7 @@ def list_completed_games_for_team(db: Session, team_id: int) -> list[Game]:
         .options(joinedload(Game.home_team), joinedload(Game.away_team))
         .where(
             (Game.home_team_id == team_id) | (Game.away_team_id == team_id),
+            Game.status == "completed",
             Game.home_score.is_not(None),
             Game.away_score.is_not(None),
         )
@@ -48,6 +52,7 @@ def list_players(db: Session) -> list[Player]:
     statement = (
         select(Player)
         .options(joinedload(Player.team))
+        .where(Player.is_active.is_(True))
         .order_by(Player.last_name, Player.first_name, Player.id)
     )
     return list(db.scalars(statement).all())
@@ -102,5 +107,16 @@ def get_game(db: Session, game_id: int) -> Game:
     if game is None:
         raise SportsRecordNotFound("Game", game_id)
 
-    game.player_stats.sort(key=lambda stat: (stat.player.team_id, stat.player.last_name, stat.player_id))
+    game.player_stats.sort(
+        key=lambda stat: (
+            _stat_team_id(stat) is None,
+            _stat_team_id(stat) or 0,
+            stat.player.last_name,
+            stat.player_id,
+        )
+    )
     return game
+
+
+def _stat_team_id(stat: PlayerGameStat) -> int | None:
+    return stat.team_id if stat.team_id is not None else stat.player.team_id

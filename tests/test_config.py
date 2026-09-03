@@ -69,6 +69,34 @@ def test_ai_configuration_uses_environment_values(monkeypatch: pytest.MonkeyPatc
     assert settings.ai_max_concurrent_requests == 3
 
 
+def test_nba_provider_configuration_is_optional_until_sync(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("BALLDONTLIE_API_KEY", raising=False)
+
+    settings = Settings()
+
+    assert settings.nba_data_provider == "balldontlie"
+    assert settings.balldontlie_api_key is None
+    assert settings.balldontlie_base_url == "https://api.balldontlie.io"
+
+
+def test_nba_provider_configuration_uses_environment_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NBA_DATA_PROVIDER", "BALLDONTLIE")
+    monkeypatch.setenv("BALLDONTLIE_API_KEY", "test-provider-key")
+    monkeypatch.setenv("BALLDONTLIE_BASE_URL", "https://provider.example.test/")
+    monkeypatch.setenv("NBA_API_TIMEOUT_SECONDS", "2.5")
+
+    settings = Settings()
+
+    assert settings.nba_data_provider == "balldontlie"
+    assert settings.balldontlie_api_key == "test-provider-key"
+    assert settings.balldontlie_base_url == "https://provider.example.test"
+    assert settings.nba_api_timeout_seconds == 2.5
+
+
 def test_jwt_configuration_uses_environment_values(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("JWT_SECRET_KEY", "test-only-secret-that-is-long-enough")
     monkeypatch.setenv("JWT_ALGORITHM", "HS256")

@@ -3,7 +3,15 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Numeric, String, UniqueConstraint
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Numeric,
+    String,
+    UniqueConstraint,
+    true,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -11,6 +19,14 @@ from app.database import Base
 
 class Team(Base):
     __tablename__ = "teams"
+    __table_args__ = (
+        UniqueConstraint("provider", "external_id", name="uq_teams_provider_external_id"),
+        CheckConstraint(
+            "(provider IS NULL AND external_id IS NULL) OR "
+            "(provider IS NOT NULL AND external_id IS NOT NULL)",
+            name="ck_teams_provider_external_id_pair",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
@@ -18,6 +34,8 @@ class Team(Base):
     abbreviation: Mapped[str] = mapped_column(String(5), nullable=False, unique=True, index=True)
     conference: Mapped[str] = mapped_column(String(50), nullable=False)
     division: Mapped[str] = mapped_column(String(50), nullable=False)
+    provider: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    external_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     players: Mapped[list[Player]] = relationship(back_populates="team")
     home_games: Mapped[list[Game]] = relationship(
@@ -33,24 +51,43 @@ class Team(Base):
 class Player(Base):
     __tablename__ = "players"
     __table_args__ = (
-        UniqueConstraint("team_id", "jersey_number", name="uq_players_team_jersey_number"),
+        UniqueConstraint("provider", "external_id", name="uq_players_provider_external_id"),
+        CheckConstraint(
+            "(provider IS NULL AND external_id IS NULL) OR "
+            "(provider IS NOT NULL AND external_id IS NOT NULL)",
+            name="ck_players_provider_external_id_pair",
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    team_id: Mapped[int] = mapped_column(ForeignKey("teams.id"), nullable=False, index=True)
+    team_id: Mapped[int | None] = mapped_column(
+        ForeignKey("teams.id"), nullable=True, index=True
+    )
     first_name: Mapped[str] = mapped_column(String(80), nullable=False)
     last_name: Mapped[str] = mapped_column(String(80), nullable=False)
     position: Mapped[str] = mapped_column(String(20), nullable=False)
-    jersey_number: Mapped[int] = mapped_column(nullable=False)
+    jersey_number: Mapped[int | None] = mapped_column(nullable=True)
+    is_active: Mapped[bool] = mapped_column(
+        nullable=False,
+        default=True,
+        server_default=true(),
+    )
+    provider: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    external_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
-    team: Mapped[Team] = relationship(back_populates="players")
+    team: Mapped[Team | None] = relationship(back_populates="players")
     stats: Mapped[list[PlayerGameStat]] = relationship(back_populates="player")
 
 
 class Game(Base):
     __tablename__ = "games"
     __table_args__ = (
-        UniqueConstraint("home_team_id", "away_team_id", "game_date", name="uq_games_matchup_date"),
+        UniqueConstraint(
+            "home_team_id",
+            "away_team_id",
+            "game_date",
+            name="uq_games_matchup_date",
+        ),
         CheckConstraint("home_team_id != away_team_id", name="ck_games_different_teams"),
         CheckConstraint(
             "home_score IS NULL OR home_score >= 0",
@@ -60,6 +97,12 @@ class Game(Base):
             "away_score IS NULL OR away_score >= 0",
             name="ck_games_away_score_non_negative",
         ),
+        UniqueConstraint("provider", "external_id", name="uq_games_provider_external_id"),
+        CheckConstraint(
+            "(provider IS NULL AND external_id IS NULL) OR "
+            "(provider IS NOT NULL AND external_id IS NOT NULL)",
+            name="ck_games_provider_external_id_pair",
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -67,8 +110,12 @@ class Game(Base):
     away_team_id: Mapped[int] = mapped_column(ForeignKey("teams.id"), nullable=False, index=True)
     home_score: Mapped[int | None] = mapped_column(nullable=True)
     away_score: Mapped[int | None] = mapped_column(nullable=True)
-    game_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    game_date: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
     status: Mapped[str] = mapped_column(String(30), nullable=False)
+    provider: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    external_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     home_team: Mapped[Team] = relationship(
         back_populates="home_games",
@@ -97,6 +144,7 @@ class PlayerGameStat(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     player_id: Mapped[int] = mapped_column(ForeignKey("players.id"), nullable=False, index=True)
     game_id: Mapped[int] = mapped_column(ForeignKey("games.id"), nullable=False, index=True)
+    team_id: Mapped[int | None] = mapped_column(ForeignKey("teams.id"), nullable=True)
     points: Mapped[int] = mapped_column(nullable=False, default=0)
     rebounds: Mapped[int] = mapped_column(nullable=False, default=0)
     assists: Mapped[int] = mapped_column(nullable=False, default=0)
@@ -107,3 +155,4 @@ class PlayerGameStat(Base):
 
     player: Mapped[Player] = relationship(back_populates="stats")
     game: Mapped[Game] = relationship(back_populates="player_stats")
+    team: Mapped[Team | None] = relationship()

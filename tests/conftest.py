@@ -99,6 +99,7 @@ def seed_test_data(session: Session) -> None:
         PlayerGameStat(
             player_id=home_player.id,
             game_id=completed_game.id,
+            team_id=home_team.id,
             points=24,
             rebounds=5,
             assists=9,

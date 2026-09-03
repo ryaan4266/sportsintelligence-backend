@@ -52,6 +52,30 @@ def test_team_analytics_handles_team_with_no_games(
     assert response.json()["average_point_differential"] == 0.0
 
 
+def test_team_analytics_excludes_in_progress_provider_scores(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    home_team_id = _team_id(client, "BKC")
+    away_team_id = _team_id(client, "DNS")
+    db_session.add(
+        Game(
+            home_team_id=home_team_id,
+            away_team_id=away_team_id,
+            home_score=52,
+            away_score=49,
+            game_date=datetime(2026, 3, 3, 0, 30, tzinfo=timezone.utc),
+            status="in_progress",
+        )
+    )
+    db_session.commit()
+
+    response = client.get(f"/analytics/teams/{home_team_id}")
+
+    assert response.status_code == 200
+    assert response.json()["games_played"] == 1
+
+
 def test_player_analytics_handles_fewer_than_five_games(client: TestClient) -> None:
     player_id = _player_id(client, "Carter")
 
