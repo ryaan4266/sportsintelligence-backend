@@ -10,6 +10,21 @@ from app.config import settings
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+NCAA_TABLES = {
+    "ncaa_ap_poll_rankings",
+    "ncaa_ap_poll_snapshots",
+    "ncaa_athletes",
+    "ncaa_conferences",
+    "ncaa_data_sync_runs",
+    "ncaa_external_player_identities",
+    "ncaa_games",
+    "ncaa_player_game_stats",
+    "ncaa_player_season_stats",
+    "ncaa_roster_memberships",
+    "ncaa_seasons",
+    "ncaa_team_seasons",
+    "ncaa_teams",
+}
 EXPECTED_TABLES = {
     "alembic_version",
     "games",
@@ -17,7 +32,7 @@ EXPECTED_TABLES = {
     "players",
     "teams",
     "users",
-}
+} | NCAA_TABLES
 
 
 def test_baseline_upgrade_constraints_and_downgrade(
@@ -187,3 +202,66 @@ def test_real_nba_upgrade_and_downgrade_are_isolated(
     assert "uq_players_team_jersey_number" in {
         constraint["name"] for constraint in inspector.get_unique_constraints("players")
     }
+
+
+def test_ncaa_migration_is_additive_and_has_expected_keys(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database_url = f"sqlite:///{tmp_path / 'ncaa-foundation.db'}"
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setattr(settings, "database_url", database_url)
+    config = Config(PROJECT_ROOT / "alembic.ini")
+
+    command.upgrade(config, "20261114_04")
+    engine = sa.create_engine(database_url)
+    inspector = sa.inspect(engine)
+    legacy_tables = set(inspector.get_table_names())
+    legacy_columns = {
+        table: tuple(column["name"] for column in inspector.get_columns(table))
+        for table in legacy_tables
+        if table != "alembic_version"
+    }
+    engine.dispose()
+
+    command.upgrade(config, "head")
+    engine = sa.create_engine(database_url)
+    inspector = sa.inspect(engine)
+    assert NCAA_TABLES <= set(inspector.get_table_names())
+    assert {
+        table: tuple(column["name"] for column in inspector.get_columns(table))
+        for table in legacy_columns
+    } == legacy_columns
+
+    stat_foreign_keys = {
+        tuple(foreign_key["constrained_columns"]): foreign_key["referred_table"]
+        for foreign_key in inspector.get_foreign_keys("ncaa_player_season_stats")
+    }
+    assert stat_foreign_keys == {
+        ("athlete_id",): "ncaa_athletes",
+        ("last_sync_run_id",): "ncaa_data_sync_runs",
+        ("season_id",): "ncaa_seasons",
+        ("team_id",): "ncaa_teams",
+    }
+    stat_uniques = {
+        constraint["name"]
+        for constraint in inspector.get_unique_constraints(
+            "ncaa_player_season_stats"
+        )
+    }
+    assert "uq_ncaa_player_season_stats_season_team_athlete" in stat_uniques
+    poll_columns = {
+        column["name"]: column
+        for column in inspector.get_columns("ncaa_ap_poll_rankings")
+    }
+    assert poll_columns["ranking"]["nullable"] is True
+    assert {
+        column["name"]: column
+        for column in inspector.get_columns("ncaa_roster_memberships")
+    }["raw_position"]["nullable"] is True
+    engine.dispose()
+
+    command.downgrade(config, "20261114_04")
+    inspector = sa.inspect(sa.create_engine(database_url))
+    assert not (NCAA_TABLES & set(inspector.get_table_names()))
+    assert legacy_tables == set(inspector.get_table_names())
