@@ -1,4 +1,4 @@
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -66,7 +66,7 @@ class GameAnalysisRequest(BaseModel):
     current_score: CurrentScore
     recent_events: list[RecentEvent] = Field(default_factory=list, max_length=50)
     team_stats: dict[str, TeamStatistics] = Field(min_length=2, max_length=2)
-    player_stats: list[PlayerStatistics] = Field(min_length=1, max_length=100)
+    player_stats: list[PlayerStatistics] = Field(default_factory=list, max_length=100)
 
     @model_validator(mode="after")
     def validate_team_references(self) -> Self:
@@ -96,3 +96,7 @@ class GameAnalysisResponse(BaseModel):
     )
     standout_player: str = Field(min_length=1, max_length=200)
     prediction: str = Field(min_length=1, max_length=1_000)
+    analysis_source: Literal["local_deterministic", "external_provider"] = (
+        "local_deterministic"
+    )
+    evidence_scope: Literal["client_supplied_game_data"] = "client_supplied_game_data"

@@ -44,6 +44,12 @@ class ProviderGame:
     away_score: int | None
     game_date: datetime
     status: str
+    period: int | None = None
+    clock: str | None = None
+    is_postponed: bool = False
+    fetched_at: datetime | None = None
+    home_team: ProviderTeam | None = None
+    away_team: ProviderTeam | None = None
 
 
 @dataclass(frozen=True, slots=True)

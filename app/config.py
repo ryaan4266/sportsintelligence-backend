@@ -80,12 +80,41 @@ class Settings:
             minimum=0.1,
             maximum=60.0,
         )
-        self.live_game_max_active_games = int(os.getenv("LIVE_GAME_MAX_ACTIVE_GAMES", "100"))
-        self.live_game_max_clients_per_game = int(
-            os.getenv("LIVE_GAME_MAX_CLIENTS_PER_GAME", "250")
+        self.game_centre_refresh_seconds = _bounded_float_setting(
+            "GAME_CENTRE_REFRESH_SECONDS",
+            90.0,
+            minimum=60.0,
+            maximum=300.0,
         )
-        self.live_game_send_timeout_seconds = float(
-            os.getenv("LIVE_GAME_SEND_TIMEOUT_SECONDS", "1.0")
+        self.game_centre_stale_after_seconds = _bounded_float_setting(
+            "GAME_CENTRE_STALE_AFTER_SECONDS",
+            300.0,
+            minimum=60.0,
+            maximum=3_600.0,
+        )
+        self.game_centre_provider_requests_per_minute = _bounded_int_setting(
+            "GAME_CENTRE_PROVIDER_REQUESTS_PER_MINUTE",
+            4,
+            minimum=1,
+            maximum=5,
+        )
+        self.live_game_max_active_games = _bounded_int_setting(
+            "LIVE_GAME_MAX_ACTIVE_GAMES",
+            100,
+            minimum=1,
+            maximum=10_000,
+        )
+        self.live_game_max_clients_per_game = _bounded_int_setting(
+            "LIVE_GAME_MAX_CLIENTS_PER_GAME",
+            250,
+            minimum=1,
+            maximum=10_000,
+        )
+        self.live_game_send_timeout_seconds = _bounded_float_setting(
+            "LIVE_GAME_SEND_TIMEOUT_SECONDS",
+            1.0,
+            minimum=0.05,
+            maximum=30.0,
         )
         jwt_secret_key = os.getenv("JWT_SECRET_KEY", "").strip()
         if jwt_secret_key and len(jwt_secret_key) < 32:

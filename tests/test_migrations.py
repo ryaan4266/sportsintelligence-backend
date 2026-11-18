@@ -144,6 +144,13 @@ def test_real_nba_upgrade_and_downgrade_are_isolated(
     assert player_columns["team_id"]["nullable"] is True
     assert player_columns["jersey_number"]["nullable"] is True
     assert player_columns["is_active"]["nullable"] is False
+    assert player_columns["activity_status"]["nullable"] is False
+    assert {
+        column["name"] for column in inspector.get_columns("teams")
+    } >= {"roster_verified_at"}
+    assert {
+        column["name"] for column in inspector.get_columns("games")
+    } >= {"period", "clock", "is_postponed", "provider_updated_at"}
     stat_columns = {
         column["name"]: column
         for column in inspector.get_columns("player_game_stats")
@@ -153,6 +160,9 @@ def test_real_nba_upgrade_and_downgrade_are_isolated(
         assert connection.scalar(
             sa.text("SELECT team_id FROM player_game_stats WHERE id = 1")
         ) == 1
+        assert connection.scalar(
+            sa.text("SELECT activity_status FROM players WHERE id = 1")
+        ) == "unverified"
     player_uniques = {
         constraint["name"] for constraint in inspector.get_unique_constraints("players")
     }

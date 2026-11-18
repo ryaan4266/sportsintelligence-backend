@@ -5,6 +5,7 @@ import time
 import anyio
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 from starlette.websockets import WebSocketDisconnect
 
 from app.services.live_game_service import (
@@ -16,6 +17,7 @@ from app.services.live_game_service import (
     LivePlayer,
     live_game_service,
 )
+from app.models import Player
 from app.schemas import LiveGameUpdate
 
 
@@ -51,6 +53,8 @@ def test_live_game_stream_sends_typed_updates(client: TestClient) -> None:
     assert -100 <= update["momentum_value"] <= 100
     assert "player_stat_changes" in update
     assert update["status"] in {"in_progress", "completed"}
+    assert update["data_kind"] == "simulation"
+    assert update["is_simulated"] is True
 
 
 def test_multiple_clients_receive_same_game_stream(client: TestClient) -> None:
@@ -123,6 +127,42 @@ def test_live_game_rejects_invalid_game_ids(client: TestClient) -> None:
             pass
 
     assert disconnect.value.code == 1008
+
+
+def test_simulation_reports_unavailable_without_verified_rosters(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    for player in db_session.query(Player).all():
+        player.activity_status = "unverified"
+    db_session.commit()
+    game_id = client.get("/games").json()[0]["id"]
+
+    with client.websocket_connect(f"/ws/games/{game_id}") as websocket:
+        message = websocket.receive_json()
+        assert message == {
+            "type": "simulation_unavailable",
+            "detail": (
+                "Simulation unavailable because verified-current players are not "
+                "available for both teams."
+            ),
+            "data_kind": "simulation",
+            "is_simulated": True,
+        }
+        with pytest.raises(WebSocketDisconnect) as disconnect:
+            websocket.receive_json()
+
+    assert disconnect.value.code == 1008
+
+
+def test_simulation_context_does_not_reuse_stored_final_score(
+    db_session: Session,
+) -> None:
+    context = live_game_service.get_live_game_context(db_session, 1)
+
+    assert context.initial_home_score == 0
+    assert context.initial_away_score == 0
+    assert context.initial_player_stats == {}
 
 
 def test_live_game_rejects_disallowed_origins(client: TestClient) -> None:

@@ -19,10 +19,15 @@ class AIService:
         self._provider = provider
 
     async def analyze_game(self, request: GameAnalysisRequest) -> GameAnalysisResponse:
-        if self._provider is not None:
+        # Score-only requests stay local so an optional text provider cannot
+        # invent a standout player when no player evidence was supplied.
+        if self._provider is not None and request.player_stats:
             try:
                 prompt = self._build_prompt(request)
-                return self._parse_response(await self._provider.generate(prompt))
+                response = self._parse_response(await self._provider.generate(prompt))
+                return response.model_copy(
+                    update={"analysis_source": "external_provider"}
+                )
             except Exception as error:
                 # Provider, transport, timeout, and validation failures all degrade safely.
                 logger.warning(
@@ -81,15 +86,23 @@ class AIService:
                 f"{min(score.home_score, score.away_score)}"
             )
 
+        player_summary = (
+            f"{standout.player_name} has set the individual pace with "
+            f"{standout.points} points, {standout.rebounds} rebounds, and "
+            f"{standout.assists} assists."
+            if standout is not None
+            else "Score-based summary only; player box scores were not supplied."
+        )
+
         return GameAnalysisResponse(
-            summary=(
-                f"{score_summary}. {standout.player_name} has set the individual pace "
-                f"with {standout.points} points, {standout.rebounds} rebounds, and "
-                f"{standout.assists} assists."
-            ),
+            summary=f"{score_summary}. {player_summary}",
             winning_reasons=_winning_reasons(request, leader, margin),
             improvement_areas=_improvement_areas(request, leader, trailer),
-            standout_player=standout.player_name,
+            standout_player=(
+                standout.player_name
+                if standout is not None
+                else "Unavailable from supplied data"
+            ),
             prediction=_prediction(leader, trailer, margin),
         )
 
@@ -101,7 +114,9 @@ def _score_context(request: GameAnalysisRequest) -> tuple[str, str, int]:
     return score.away_team, score.home_team, score.away_score - score.home_score
 
 
-def _standout_player(players: list[PlayerStatistics]) -> PlayerStatistics:
+def _standout_player(players: list[PlayerStatistics]) -> PlayerStatistics | None:
+    if not players:
+        return None
     return max(
         players,
         key=lambda player: (

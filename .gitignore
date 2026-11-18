@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+!.env.compose.example
 
 # Virtual environments
 .venv/

@@ -6,7 +6,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.database import get_db
 from app.queries import SportsRecordNotFound
-from app.services.live_game_service import live_game_service
+from app.services.live_game_service import SimulationUnavailableError, live_game_service
 
 
 router = APIRouter(tags=["websockets"])
@@ -25,8 +25,21 @@ async def stream_live_game(websocket: WebSocket, game_id: int, db: DbSession) ->
     except SportsRecordNotFound:
         await websocket.close(code=1008)
         return
-    except ValueError:
-        await websocket.close(code=1011)
+    except SimulationUnavailableError as error:
+        await websocket.accept()
+        await websocket.send_json(
+            {
+                "type": "simulation_unavailable",
+                "detail": str(error),
+                "data_kind": "simulation",
+                "is_simulated": True,
+            }
+        )
+        await websocket.close(code=1008)
         return
+    finally:
+        # The stream uses a detached immutable context. Release the database
+        # connection before a potentially long-lived WebSocket subscription.
+        db.close()
 
     await live_game_service.stream_game(websocket, context)

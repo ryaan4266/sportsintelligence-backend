@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, selectinload, with_loader_criteria
 from starlette.websockets import WebSocketDisconnect
 
 from app.config import settings
-from app.models import Game, Player, PlayerGameStat, Team
+from app.models import Game, Player, Team
 from app.queries import SportsRecordNotFound
 from app.schemas import LiveGameUpdate, LivePlayerStatChange
 
@@ -375,6 +375,12 @@ class LiveGameCapacityExceeded(RuntimeError):
     pass
 
 
+class SimulationUnavailableError(ValueError):
+    """Raised when truthful simulation inputs are not available."""
+
+    pass
+
+
 class LiveGameService:
     def __init__(
         self,
@@ -407,8 +413,7 @@ class LiveGameService:
             .options(
                 selectinload(Game.home_team).selectinload(Team.players),
                 selectinload(Game.away_team).selectinload(Team.players),
-                selectinload(Game.player_stats).selectinload(PlayerGameStat.player),
-                with_loader_criteria(Player, Player.is_active.is_(True)),
+                with_loader_criteria(Player, Player.activity_status == "verified_active"),
             )
             .where(Game.id == game_id)
         )
@@ -427,27 +432,30 @@ class LiveGameService:
                 key=lambda player: (player.team_id, player.last_name, player.first_name, player.id),
             )
         )
-        if not players:
-            raise ValueError(f"Game {game_id} has no players available for live simulation")
+        participating_team_ids = {player.team_id for player in players}
+        rosters_are_verified = (
+            game.home_team.roster_verified_at is not None
+            and game.away_team.roster_verified_at is not None
+        )
+        if (
+            not rosters_are_verified
+            or participating_team_ids != {game.home_team_id, game.away_team_id}
+        ):
+            raise SimulationUnavailableError(
+                "Simulation unavailable because verified-current players are not "
+                "available for both teams."
+            )
 
         return LiveGameContext(
             game_id=game.id,
             home_team_id=game.home_team_id,
             away_team_id=game.away_team_id,
-            initial_home_score=game.home_score or 0,
-            initial_away_score=game.away_score or 0,
+            # A simulation is a separate fictional run. Never use a stored real
+            # game's final score or box score as mutable simulation state.
+            initial_home_score=0,
+            initial_away_score=0,
             players=players,
-            initial_player_stats={
-                stat.player_id: {
-                    "points": stat.points,
-                    "rebounds": stat.rebounds,
-                    "assists": stat.assists,
-                    "steals": stat.steals,
-                    "blocks": stat.blocks,
-                    "turnovers": stat.turnovers,
-                }
-                for stat in game.player_stats
-            },
+            initial_player_stats={},
         )
 
     async def stream_game(self, websocket: WebSocket, context: LiveGameContext) -> None:

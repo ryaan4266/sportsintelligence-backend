@@ -23,6 +23,8 @@ def test_team_analytics_returns_calculated_record(client: TestClient) -> None:
         "average_points_scored": 112.0,
         "average_points_allowed": 108.0,
         "average_point_differential": 4.0,
+        "availability": "available",
+        "availability_reason": None,
     }
 
 
@@ -50,6 +52,8 @@ def test_team_analytics_handles_team_with_no_games(
     assert response.json()["average_points_scored"] == 0.0
     assert response.json()["average_points_allowed"] == 0.0
     assert response.json()["average_point_differential"] == 0.0
+    assert response.json()["availability"] == "unavailable"
+    assert "No completed games" in response.json()["availability_reason"]
 
 
 def test_team_analytics_excludes_in_progress_provider_scores(
@@ -91,6 +95,8 @@ def test_player_analytics_handles_fewer_than_five_games(client: TestClient) -> N
         "steals_per_game": 2.0,
         "turnovers_per_game": 3.0,
         "recent_five_points_per_game": 24.0,
+        "availability": "available",
+        "availability_reason": None,
     }
 
 
@@ -320,6 +326,10 @@ def test_player_analytics_handles_player_with_zero_stat_lines(
         "steals_per_game": 0.0,
         "turnovers_per_game": 0.0,
         "recent_five_points_per_game": 0.0,
+        "availability": "unavailable",
+        "availability_reason": (
+            "Player box scores are unavailable from the configured free data source."
+        ),
     }
 
 
@@ -342,6 +352,8 @@ def test_game_analytics_advantage_is_none_without_player_statistics(
 
     assert response.status_code == 200
     assert response.json()["biggest_individual_statistical_advantage"] is None
+    assert response.json()["player_statistics_available"] is False
+    assert response.json()["player_statistics_note"]
 
 
 @pytest.mark.parametrize(
@@ -392,5 +404,5 @@ def _team_id(client: TestClient, abbreviation: str) -> int:
 
 
 def _player_id(client: TestClient, last_name: str) -> int:
-    players = client.get("/players").json()
+    players = client.get("/players").json()["items"]
     return next(player["id"] for player in players if player["last_name"] == last_name)

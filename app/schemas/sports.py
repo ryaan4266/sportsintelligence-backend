@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 
@@ -6,6 +6,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 StatCategory = Literal["points", "rebounds", "assists", "steals", "blocks"]
+PlayerActivityStatus = Literal[
+    "verified_active", "verified_inactive", "unverified"
+]
+TeamAffiliationStatus = Literal[
+    "verified_current", "historical_or_unverified", "unaffiliated_or_unknown"
+]
+RosterStatus = Literal["verified", "unverified"]
 
 
 class TeamBase(BaseModel):
@@ -46,6 +53,20 @@ class PlayerSummary(PlayerBase):
 
 class PlayerResponse(PlayerSummary):
     team: TeamSummary | None
+    is_active: bool
+    activity_status: PlayerActivityStatus
+    team_affiliation_status: TeamAffiliationStatus
+
+
+class PlayerDirectoryItemResponse(PlayerResponse):
+    pass
+
+
+class PlayerDirectoryResponse(BaseModel):
+    items: list[PlayerDirectoryItemResponse]
+    total: int = Field(ge=0)
+    limit: int = Field(ge=1)
+    offset: int = Field(ge=0)
 
 
 class PlayerDetailResponse(PlayerResponse):
@@ -58,6 +79,9 @@ class TeamResponse(TeamSummary):
 
 class TeamDetailResponse(TeamSummary):
     players: list[PlayerSummary]
+    roster_status: RosterStatus
+    roster_verified_at: datetime | None
+    roster_note: str
 
 
 class GameBase(BaseModel):
@@ -67,6 +91,10 @@ class GameBase(BaseModel):
     away_score: int | None = None
     game_date: datetime
     status: str
+    period: int | None = Field(default=None, ge=0)
+    clock: str | None = None
+    is_postponed: bool = False
+    provider_updated_at: datetime | None = None
 
 
 class GameCreate(GameBase):
@@ -113,6 +141,54 @@ class GameDetailResponse(GameResponse):
     player_stats: list[PlayerGameStatResponse]
 
 
+class GameCentreTeam(BaseModel):
+    id: int | None = None
+    external_id: str | None = None
+    name: str
+    city: str
+    abbreviation: str
+
+
+class GameCentreGame(BaseModel):
+    id: int | None = None
+    provider: str | None = None
+    provider_external_id: str | None = None
+    game_date: datetime
+    status: str
+    period: int | None = Field(default=None, ge=0)
+    clock: str | None = None
+    is_postponed: bool = False
+    home_score: int | None = Field(default=None, ge=0)
+    away_score: int | None = Field(default=None, ge=0)
+    home_team: GameCentreTeam
+    away_team: GameCentreTeam
+    last_refreshed_at: datetime | None = None
+    data_source: Literal["provider", "provider_cache", "database"]
+
+
+class GameCentreResponse(BaseModel):
+    date: date
+    timezone: str
+    season: int
+    season_label: str
+    items: list[GameCentreGame]
+    total: int = Field(ge=0)
+    limit: int = Field(ge=1)
+    offset: int = Field(ge=0)
+    refreshed_at: datetime | None = None
+    is_stale: bool
+    refresh_interval_seconds: int = Field(ge=60)
+    warning: str | None = None
+
+
+class ProviderGameDetailResponse(GameCentreGame):
+    player_statistics_available: Literal[False] = False
+    player_statistics_note: str = (
+        "BALLDONTLIE's free games endpoint does not include player box scores. "
+        "Athena does not invent player statistics."
+    )
+
+
 class TeamAnalyticsResponse(BaseModel):
     team_id: int
     games_played: int
@@ -122,6 +198,8 @@ class TeamAnalyticsResponse(BaseModel):
     average_points_scored: float
     average_points_allowed: float
     average_point_differential: float
+    availability: Literal["available", "unavailable"]
+    availability_reason: str | None = None
 
 
 class PlayerAnalyticsResponse(BaseModel):
@@ -133,6 +211,8 @@ class PlayerAnalyticsResponse(BaseModel):
     steals_per_game: float
     turnovers_per_game: float
     recent_five_points_per_game: float
+    availability: Literal["available", "unavailable"]
+    availability_reason: str | None = None
 
 
 class PlayerAnalyticsLeader(BaseModel):
@@ -168,6 +248,8 @@ class GameAnalyticsResponse(BaseModel):
     top_scorer: PlayerStatLeader | None
     biggest_individual_statistical_advantage: StatisticalAdvantage | None
     team_comparison: TeamComparisonSummary
+    player_statistics_available: bool
+    player_statistics_note: str | None = None
 
 
 class LivePlayerStatChange(BaseModel):
@@ -198,3 +280,5 @@ class LiveGameUpdate(BaseModel):
     momentum_value: float = Field(ge=-100, le=100)
     player_stat_changes: list[LivePlayerStatChange]
     status: str
+    data_kind: Literal["simulation"] = "simulation"
+    is_simulated: Literal[True] = True

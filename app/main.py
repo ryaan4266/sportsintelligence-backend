@@ -13,12 +13,14 @@ from app.routes.health import router as health_router
 from app.routes.players import router as players_router
 from app.routes.teams import router as teams_router
 from app.routes.websocket_routes import router as websocket_router
+from app.services.game_centre_service import game_centre_service
 from app.services.live_game_service import live_game_service
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     yield
+    game_centre_service.close()
     await live_game_service.shutdown()
 
 

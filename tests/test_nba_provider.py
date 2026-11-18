@@ -542,6 +542,7 @@ def test_parses_game_and_normalizes_status() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.params["start_date"] == "2026-01-01"
         assert request.url.params["end_date"] == "2026-01-02"
+        assert request.url.params["seasons[]"] == "2026"
         return httpx.Response(
             200,
             json={
@@ -553,6 +554,7 @@ def test_parses_game_and_normalizes_status() -> None:
                         "status": "Final",
                         "status_state": "final",
                         "period": 4,
+                        "time": "",
                         "home_team_score": 112,
                         "visitor_team_score": 108,
                         "home_team_id": 10,
@@ -564,6 +566,7 @@ def test_parses_game_and_normalizes_status() -> None:
                         "status": "7:00 pm ET",
                         "status_state": "scheduled",
                         "period": 0,
+                        "time": None,
                         "home_team_score": 0,
                         "visitor_team_score": 0,
                         "home_team_id": 20,
@@ -574,14 +577,76 @@ def test_parses_game_and_normalizes_status() -> None:
             },
         )
 
-    result = _provider(handler).get_games(date(2026, 1, 1), date(2026, 1, 2))
+    result = _provider(
+        handler,
+        now=lambda: datetime(2026, 1, 2, 1, tzinfo=timezone.utc),
+    ).get_games(date(2026, 1, 1), date(2026, 1, 2), season=2026)
 
     assert result[0].status == "completed"
     assert result[0].home_score == 112
+    assert result[0].period == 4
+    assert result[0].clock is None
+    assert result[0].fetched_at == datetime(2026, 1, 2, 1, tzinfo=timezone.utc)
     assert result[0].game_date.isoformat() == "2026-01-02T00:30:00+00:00"
     assert result[1].status == "scheduled"
     assert result[1].home_score is None
     assert result[1].game_date.isoformat() == "2026-01-02T00:00:00+00:00"
+
+
+def test_game_normalization_preserves_live_overtime_clock_and_postponement() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": 902,
+                        "date": "2026-11-14",
+                        "datetime": "2026-11-15T00:00:00Z",
+                        "status": "OT",
+                        "status_state": "in_progress",
+                        "period": 5,
+                        "time": "01:04",
+                        "postponed": False,
+                        "home_team_score": 110,
+                        "visitor_team_score": 108,
+                        "home_team": TEAM,
+                        "visitor_team": {**TEAM, "id": 20, "abbreviation": "BOS", "city": "Boston", "name": "Celtics", "full_name": "Boston Celtics", "conference": "East", "division": "Atlantic"},
+                        "home_team_id": 10,
+                        "visitor_team_id": 20,
+                    },
+                    {
+                        "id": 903,
+                        "date": "2026-11-14",
+                        "status": "Postponed",
+                        "status_state": "postponed",
+                        "period": 0,
+                        "time": " ",
+                        "postponed": True,
+                        "home_team_score": 0,
+                        "visitor_team_score": 0,
+                        "home_team_id": 10,
+                        "visitor_team_id": 20,
+                    },
+                ],
+                "meta": {"next_cursor": None, "per_page": 100},
+            },
+        )
+
+    result = _provider(handler).get_games(
+        date(2026, 11, 14), date(2026, 11, 14), season=2026
+    )
+
+    assert (result[0].status, result[0].period, result[0].clock) == (
+        "in_progress",
+        5,
+        "01:04",
+    )
+    assert result[0].home_team is not None
+    assert result[0].away_team is not None
+    assert result[1].status == "postponed"
+    assert result[1].is_postponed is True
+    assert result[1].clock is None
 
 
 def test_parses_stats_and_normalizes_missing_values() -> None:

@@ -69,6 +69,12 @@ def get_team_analytics(db: Session, team_id: int) -> TeamAnalyticsResponse:
         average_points_scored=_safe_average(scored_points),
         average_points_allowed=_safe_average(allowed_points),
         average_point_differential=_safe_average(point_differentials),
+        availability="available" if games_played else "unavailable",
+        availability_reason=(
+            None
+            if games_played
+            else "No completed games with final scores are available for this team."
+        ),
     )
 
 
@@ -89,11 +95,18 @@ def get_player_analytics(db: Session, player_id: int) -> PlayerAnalyticsResponse
         steals_per_game=_stat_average(stats, "steals"),
         turnovers_per_game=_stat_average(stats, "turnovers"),
         recent_five_points_per_game=_stat_average(recent_stats, "points"),
+        availability="available" if stats else "unavailable",
+        availability_reason=(
+            None
+            if stats
+            else "Player box scores are unavailable from the configured free data source."
+        ),
     )
 
 
 def get_game_analytics(db: Session, game_id: int) -> GameAnalyticsResponse:
     game = get_game(db, game_id)
+    player_statistics_available = bool(game.player_stats)
 
     return GameAnalyticsResponse(
         game_id=game.id,
@@ -102,6 +115,12 @@ def get_game_analytics(db: Session, game_id: int) -> GameAnalyticsResponse:
             game.player_stats
         ),
         team_comparison=_team_comparison_summary(game),
+        player_statistics_available=player_statistics_available,
+        player_statistics_note=(
+            None
+            if player_statistics_available
+            else "Player box scores are unavailable for this game."
+        ),
     )
 
 

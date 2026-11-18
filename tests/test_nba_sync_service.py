@@ -250,6 +250,12 @@ def test_verified_active_player_sync_handles_inactivation(
     assert players["115"].jersey_number is None
     assert players["116"].team_id is None
     assert players["116"].is_active is False
+    assert players["115"].activity_status == "verified_active"
+    assert players["116"].activity_status == "verified_inactive"
+    provider_teams = db_session.scalars(
+        select(Team).where(Team.provider == provider.name)
+    ).all()
+    assert all(team.roster_verified_at is not None for team in provider_teams)
 
 
 def test_player_catalog_updates_without_inactivating_omissions(
@@ -290,6 +296,59 @@ def test_player_catalog_updates_without_inactivating_omissions(
     assert players["117"].team_id is None
     assert players["117"].jersey_number is None
     assert players["117"].is_active is False
+    assert players["117"].activity_status == "unverified"
+
+
+def test_player_sync_skips_unnamed_records_and_accepts_single_names(
+    db_session: Session,
+) -> None:
+    provider = FakeNBAProvider()
+    service = NBASyncService(provider)
+    service.sync_teams(db_session)
+    provider.players = [
+        ProviderPlayer("empty", "", "", "N/A", None, "10"),
+        ProviderPlayer("whitespace", " \t", "\n ", "N/A", None, "10"),
+        ProviderPlayer("single", "Nene", "", "F", None, "10"),
+    ]
+
+    result = service.sync_players(db_session)
+
+    synced = db_session.scalars(
+        select(Player).where(Player.provider == provider.name)
+    ).all()
+    assert result == SyncResult(created=1, skipped=2)
+    assert [(player.external_id, player.first_name, player.last_name) for player in synced] == [
+        ("single", "Nene", "")
+    ]
+
+
+def test_player_sync_preserves_existing_names_when_provider_fields_are_empty(
+    db_session: Session,
+) -> None:
+    provider = FakeNBAProvider()
+    service = NBASyncService(provider)
+    service.sync_teams(db_session)
+    service.sync_players(db_session)
+
+    provider.players = [
+        ProviderPlayer("115", "   ", "Curry", "G", None, "10")
+    ]
+    first_update = service.sync_players(db_session)
+    provider.players = [
+        ProviderPlayer("115", "Stephen", "\t", "G", 31, "10")
+    ]
+    second_update = service.sync_players(db_session)
+
+    player = db_session.scalar(
+        select(Player).where(
+            Player.provider == provider.name,
+            Player.external_id == "115",
+        )
+    )
+    assert first_update == SyncResult(updated=1)
+    assert second_update == SyncResult(updated=1)
+    assert (player.first_name, player.last_name) == ("Stephen", "Curry")
+    assert player.jersey_number == 31
 
 
 def test_player_catalog_skips_unknown_team_without_creating_teams(

@@ -22,8 +22,24 @@ def list_teams(db: DbSession) -> list[Team]:
 
 
 @router.get("/{team_id}", response_model=TeamDetailResponse)
-def get_team(team_id: int, db: DbSession) -> Team:
+def get_team(team_id: int, db: DbSession) -> TeamDetailResponse:
     try:
-        return fetch_team(db, team_id)
+        team = fetch_team(db, team_id)
+        return TeamDetailResponse.model_validate(
+            {
+                "id": team.id,
+                "name": team.name,
+                "city": team.city,
+                "abbreviation": team.abbreviation,
+                "conference": team.conference,
+                "division": team.division,
+                "players": (
+                    team.players if team.roster_verified_at is not None else []
+                ),
+                "roster_status": team.roster_status,
+                "roster_verified_at": team.roster_verified_at,
+                "roster_note": team.roster_note,
+            }
+        )
     except SportsRecordNotFound as error:
         raise HTTPException(status_code=404, detail=str(error)) from error

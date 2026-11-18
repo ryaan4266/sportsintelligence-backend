@@ -86,6 +86,8 @@ def test_game_analysis_endpoint_returns_stats_aware_fallback(client: TestClient)
     assert len(payload["improvement_areas"]) == 3
     assert any("48.5%" in reason for reason in payload["winning_reasons"])
     assert "Comets" in payload["prediction"]
+    assert payload["analysis_source"] == "local_deterministic"
+    assert payload["evidence_scope"] == "client_supplied_game_data"
 
 
 def test_game_analysis_endpoint_validates_team_references(client: TestClient) -> None:
@@ -107,6 +109,26 @@ def test_game_analysis_endpoint_handles_maximum_length_event(client: TestClient)
 
     assert response.status_code == 200
     assert all(len(reason) <= 500 for reason in response.json()["winning_reasons"])
+
+
+def test_game_analysis_supports_grounded_score_only_fallback(
+    client: TestClient,
+) -> None:
+    payload = {
+        **GAME_PAYLOAD,
+        "recent_events": [],
+        "team_stats": {"Comets": {}, "Summit": {}},
+        "player_stats": [],
+    }
+
+    response = client.post("/ai/game-analysis", json=payload)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["analysis_source"] == "local_deterministic"
+    assert "Score-based summary only" in body["summary"]
+    assert body["standout_player"] == "Unavailable from supplied data"
+    assert "Comets leads Summit 96-89" in body["summary"]
 
 
 def test_game_analysis_endpoint_rejects_implausible_statistics(client: TestClient) -> None:
@@ -133,7 +155,11 @@ def test_ai_service_returns_valid_provider_response() -> None:
 
     response = asyncio.run(AIService(provider).analyze_game(request))
 
-    assert response.model_dump() == provider_payload
+    assert response.model_dump() == {
+        **provider_payload,
+        "analysis_source": "external_provider",
+        "evidence_scope": "client_supplied_game_data",
+    }
     assert '"game_id":42' in provider.prompt
     assert "exactly three winning_reasons" in provider.prompt
 

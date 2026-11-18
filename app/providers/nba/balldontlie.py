@@ -110,6 +110,7 @@ class _RawGame(BaseModel):
     status: str
     status_state: str | None = None
     period: int = 0
+    time: str | None = None
     postponed: bool = False
     home_team_score: int | None = None
     visitor_team_score: int | None = None
@@ -338,13 +339,30 @@ class BalldontlieProvider:
         logger.info("NBA provider normalized %d catalog players", len(normalized))
         return ProviderPlayerCatalog(players=normalized)
 
-    def get_games(self, start_date: Date, end_date: Date) -> list[ProviderGame]:
+    def get_games(
+        self,
+        start_date: Date,
+        end_date: Date,
+        *,
+        season: int | None = None,
+    ) -> list[ProviderGame]:
+        params: dict[str, str | int] = {
+            "start_date": start_date.isoformat(),
+            "end_date": end_date.isoformat(),
+        }
+        if season is not None:
+            # BALLDONTLIE identifies an NBA season by its starting calendar year;
+            # for example, 2026 represents the 2026-27 season.
+            params["seasons[]"] = season
         games = self._request_all_pages(
             "/v1/games",
             _RawGame,
-            {"start_date": start_date.isoformat(), "end_date": end_date.isoformat()},
+            params,
         )
-        return [self._normalize_game(game) for game in games]
+        fetched_at = self._now()
+        if fetched_at.tzinfo is None:
+            fetched_at = fetched_at.replace(tzinfo=timezone.utc)
+        return [self._normalize_game(game, fetched_at=fetched_at) for game in games]
 
     def get_player_game_stats(
         self,
@@ -632,7 +650,11 @@ class BalldontlieProvider:
         )
 
     @staticmethod
-    def _normalize_game(game: _RawGame) -> ProviderGame:
+    def _normalize_game(
+        game: _RawGame,
+        *,
+        fetched_at: DateTime | None = None,
+    ) -> ProviderGame:
         home_id = game.home_team.id if game.home_team is not None else game.home_team_id
         away_id = (
             game.visitor_team.id if game.visitor_team is not None else game.visitor_team_id
@@ -656,6 +678,20 @@ class BalldontlieProvider:
             away_score=game.visitor_team_score if status != "scheduled" else None,
             game_date=game_datetime,
             status=status,
+            period=game.period if game.period >= 0 else None,
+            clock=(game.time or "").strip() or None,
+            is_postponed=game.postponed or status == "postponed",
+            fetched_at=fetched_at,
+            home_team=(
+                BalldontlieProvider._normalize_team(game.home_team)
+                if game.home_team is not None
+                else None
+            ),
+            away_team=(
+                BalldontlieProvider._normalize_team(game.visitor_team)
+                if game.visitor_team is not None
+                else None
+            ),
         )
 
     @staticmethod

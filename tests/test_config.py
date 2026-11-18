@@ -45,6 +45,37 @@ def test_live_game_limits_are_configurable(monkeypatch: pytest.MonkeyPatch) -> N
     assert settings.live_game_send_timeout_seconds == 0.25
 
 
+def test_game_centre_limits_are_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GAME_CENTRE_REFRESH_SECONDS", "120")
+    monkeypatch.setenv("GAME_CENTRE_STALE_AFTER_SECONDS", "600")
+    monkeypatch.setenv("GAME_CENTRE_PROVIDER_REQUESTS_PER_MINUTE", "3")
+
+    settings = Settings()
+
+    assert settings.game_centre_refresh_seconds == 120
+    assert settings.game_centre_stale_after_seconds == 600
+    assert settings.game_centre_provider_requests_per_minute == 3
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("LIVE_GAME_MAX_ACTIVE_GAMES", "0"),
+        ("LIVE_GAME_MAX_CLIENTS_PER_GAME", "0"),
+        ("LIVE_GAME_SEND_TIMEOUT_SECONDS", "0"),
+    ],
+)
+def test_live_game_configuration_rejects_unsafe_values(
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    value: str,
+) -> None:
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValueError, match=name):
+        Settings()
+
+
 def test_ai_configuration_is_optional(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 

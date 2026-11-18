@@ -10,6 +10,24 @@ from app.database import SessionLocal
 from app.models import Game, Player, PlayerGameStat, Team
 
 
+class DemoSeedConflictError(RuntimeError):
+    """The demo seed was pointed at a database containing provider data."""
+
+
+def ensure_demo_seed_safe(db: Session) -> None:
+    """Fail before writes when real/provider-backed sports data is present."""
+    provider_records = (
+        db.scalar(select(Team.id).where(Team.provider.is_not(None)).limit(1)),
+        db.scalar(select(Player.id).where(Player.provider.is_not(None)).limit(1)),
+        db.scalar(select(Game.id).where(Game.provider.is_not(None)).limit(1)),
+    )
+    if any(record_id is not None for record_id in provider_records):
+        raise DemoSeedConflictError(
+            "Refusing to seed fictional demo data into a database containing "
+            "provider-backed sports records. Use an isolated empty database."
+        )
+
+
 TEAMS = [
     {
         "name": "Comets",
@@ -144,6 +162,10 @@ def upsert_teams(db: Session) -> dict[str, Team]:
             db.add(team)
             teams_by_abbreviation[abbreviation] = team
         else:
+            if team.provider is not None or team.external_id is not None:
+                raise DemoSeedConflictError(
+                    f"Refusing to replace provider-backed team {abbreviation}."
+                )
             for key, value in team_data.items():
                 setattr(team, key, value)
     db.flush()
@@ -171,6 +193,10 @@ def upsert_players(db: Session, teams_by_abbreviation: dict[str, Team]) -> dict[
                 db.add(player)
                 players_by_team_jersey[key] = player
             else:
+                if player.provider is not None or player.external_id is not None:
+                    raise DemoSeedConflictError(
+                        "Refusing to replace a provider-backed player with demo data."
+                    )
                 player.team_id = team.id
                 player.first_name = first_name
                 player.last_name = last_name
@@ -202,6 +228,10 @@ def upsert_games(db: Session, teams_by_abbreviation: dict[str, Team]) -> list[Ga
             db.add(game)
             games_by_matchup_date[key] = game
         else:
+            if game.provider is not None or game.external_id is not None:
+                raise DemoSeedConflictError(
+                    "Refusing to replace a provider-backed game with demo data."
+                )
             game.status = status
             game.home_score = home_score
             game.away_score = away_score
@@ -253,6 +283,7 @@ def upsert_stats(db: Session, games: list[Game]) -> int:
 
 def seed() -> None:
     with SessionLocal() as db:
+        ensure_demo_seed_safe(db)
         teams_by_abbreviation = upsert_teams(db)
         players_by_team_jersey = upsert_players(db, teams_by_abbreviation)
         games = upsert_games(db, teams_by_abbreviation)

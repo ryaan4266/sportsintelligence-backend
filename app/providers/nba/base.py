@@ -19,7 +19,13 @@ class NBAProvider(Protocol):
 
     def get_active_players(self) -> ProviderActivePlayerSnapshot: ...
 
-    def get_games(self, start_date: date, end_date: date) -> list[ProviderGame]: ...
+    def get_games(
+        self,
+        start_date: date,
+        end_date: date,
+        *,
+        season: int | None = None,
+    ) -> list[ProviderGame]: ...
 
     def get_player_game_stats(
         self,

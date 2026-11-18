@@ -146,6 +146,18 @@ class NBASyncService:
 
             for item in incoming:
                 seen_ids.add(item.external_id)
+                first_name = _normalize_provider_name(item.first_name)
+                last_name = _normalize_provider_name(item.last_name)
+                if (
+                    isinstance(first_name, str)
+                    and isinstance(last_name, str)
+                    and not first_name
+                    and not last_name
+                ):
+                    # Keep the external ID in authoritative-snapshot bookkeeping,
+                    # but never create or degrade an identity with no usable name.
+                    skipped += 1
+                    continue
                 if item.team_external_id is not None and item.team_external_id not in teams:
                     skipped += 1
                     continue
@@ -156,16 +168,20 @@ class NBASyncService:
                 )
                 player = existing.get(item.external_id)
                 if player is None:
+                    activity_status = (
+                        "verified_active" if item.is_active else "verified_inactive"
+                    ) if authoritative_activity else "unverified"
                     db.add(
                         Player(
                             provider=self.provider.name,
                             external_id=item.external_id,
                             team_id=team_id,
-                            first_name=item.first_name,
-                            last_name=item.last_name,
+                            first_name=first_name,
+                            last_name=last_name,
                             position=item.position,
                             jersey_number=item.jersey_number,
                             is_active=(item.is_active if authoritative_activity else False),
+                            activity_status=activity_status,
                         )
                     )
                     created += 1
@@ -181,9 +197,17 @@ class NBASyncService:
 
             if authoritative_activity:
                 for external_id, player in existing.items():
-                    if external_id not in seen_ids and player.is_active:
-                        player.is_active = False
-                        updated += 1
+                    if external_id not in seen_ids:
+                        if _assign_changes(
+                            player,
+                            is_active=False,
+                            activity_status="verified_inactive",
+                        ):
+                            updated += 1
+
+                verified_at = datetime.now(timezone.utc)
+                for team in teams.values():
+                    team.roster_verified_at = verified_at
 
             db.commit()
             return SyncResult(created, updated, skipped)
@@ -221,6 +245,10 @@ class NBASyncService:
                             away_score=item.away_score,
                             game_date=item.game_date,
                             status=item.status,
+                            period=item.period,
+                            clock=item.clock,
+                            is_postponed=item.is_postponed,
+                            provider_updated_at=item.fetched_at,
                         )
                     )
                     created += 1
@@ -346,13 +374,18 @@ def _update_player(
 ) -> bool:
     values: dict[str, object] = {
         "team_id": team_id,
-        "first_name": item.first_name,
-        "last_name": item.last_name,
+        # Partial provider records may legitimately contain one name. Preserve
+        # each existing usable component instead of replacing it with whitespace.
+        "first_name": _provider_name_update(item.first_name, player.first_name),
+        "last_name": _provider_name_update(item.last_name, player.last_name),
         "position": item.position,
         "jersey_number": item.jersey_number,
     }
     if update_activity:
         values["is_active"] = item.is_active
+        values["activity_status"] = (
+            "verified_active" if item.is_active else "verified_inactive"
+        )
     return _assign_changes(player, **values)
 
 
@@ -370,6 +403,10 @@ def _update_game(
         away_score=item.away_score,
         game_date=item.game_date,
         status=item.status,
+        period=item.period,
+        clock=item.clock,
+        is_postponed=item.is_postponed,
+        provider_updated_at=item.fetched_at,
     )
 
 
@@ -412,6 +449,20 @@ def _values_equal(current: object, incoming: object) -> bool:
             timezone.utc
         )
     return current == incoming
+
+
+def _normalize_provider_name(value: str) -> str:
+    # Runtime provider validation normally guarantees strings. Returning an
+    # invalid value unchanged preserves the database constraint as the final
+    # atomic guard for custom provider implementations.
+    return value.strip() if isinstance(value, str) else value
+
+
+def _provider_name_update(incoming: str, current: str) -> str:
+    normalized = _normalize_provider_name(incoming)
+    if isinstance(normalized, str) and not normalized:
+        return current
+    return normalized
 
 
 def _ensure_unique_ids(

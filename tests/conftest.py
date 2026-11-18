@@ -48,6 +48,7 @@ def seed_test_data(session: Session) -> None:
         abbreviation="BKC",
         conference="Eastern",
         division="Atlantic",
+        roster_verified_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )
     away_team = Team(
         name="Summit",
@@ -55,23 +56,30 @@ def seed_test_data(session: Session) -> None:
         abbreviation="DNS",
         conference="Western",
         division="Northwest",
+        roster_verified_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )
     session.add_all([home_team, away_team])
     session.flush()
 
     home_player = Player(
+        provider="fixture-provider",
+        external_id="player-1",
         team_id=home_team.id,
         first_name="Miles",
         last_name="Carter",
         position="PG",
         jersey_number=3,
+        activity_status="verified_active",
     )
     away_player = Player(
+        provider="fixture-provider",
+        external_id="player-2",
         team_id=away_team.id,
         first_name="Mateo",
         last_name="Rivera",
         position="PG",
         jersey_number=10,
+        activity_status="verified_active",
     )
     session.add_all([home_player, away_player])
     session.flush()

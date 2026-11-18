@@ -8,6 +8,8 @@ from app.schemas.ai import (
 from app.schemas.auth import TokenResponse, UserLogin, UserRead, UserRegister
 from app.schemas.sports import (
     GameCreate,
+    GameCentreGame,
+    GameCentreResponse,
     GameAnalyticsResponse,
     GameDetailResponse,
     GameResponse,
@@ -18,6 +20,8 @@ from app.schemas.sports import (
     PlayerAnalyticsResponse,
     PlayerCreate,
     PlayerDetailResponse,
+    PlayerDirectoryItemResponse,
+    PlayerDirectoryResponse,
     PlayerGameStatCreate,
     PlayerGameStatResponse,
     PlayerStatLeader,
@@ -31,6 +35,7 @@ from app.schemas.sports import (
     TeamDetailResponse,
     TeamResponse,
     TeamSummary,
+    ProviderGameDetailResponse,
 )
 
 __all__ = [
@@ -38,6 +43,8 @@ __all__ = [
     "GameAnalysisRequest",
     "GameAnalysisResponse",
     "GameCreate",
+    "GameCentreGame",
+    "GameCentreResponse",
     "GameAnalyticsResponse",
     "GameDetailResponse",
     "GameResponse",
@@ -48,12 +55,15 @@ __all__ = [
     "PlayerAnalyticsResponse",
     "PlayerCreate",
     "PlayerDetailResponse",
+    "PlayerDirectoryItemResponse",
+    "PlayerDirectoryResponse",
     "PlayerGameStatCreate",
     "PlayerGameStatResponse",
     "PlayerStatLeader",
     "PlayerStatistics",
     "PlayerResponse",
     "PlayerSummary",
+    "ProviderGameDetailResponse",
     "StatCategory",
     "StatisticalAdvantage",
     "TeamAnalyticsResponse",

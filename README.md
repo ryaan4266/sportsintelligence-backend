@@ -1,6 +1,8 @@
 # Athena Sports Intelligence Backend
 
-Athena Sports Intelligence Backend is the Phase 1 API foundation for the Athena Sports Intelligence project. This backend currently provides a clean FastAPI application structure, PostgreSQL database setup, environment configuration, CORS configuration, and a health check endpoint.
+Athena Sports Intelligence Backend provides the REST, WebSocket simulation,
+authentication, analytics, AI-analysis fallback, PostgreSQL persistence, Alembic
+migrations, and provider synchronization layers for Athena.
 
 The frontend runs separately from this backend.
 
@@ -36,10 +38,10 @@ app/
     ai.py               POST /ai/game-analysis
     __init__.py
     games.py           GET /games and GET /games/{game_id}
-    health.py          GET /health endpoint
+    health.py          GET /health liveness and GET /ready database readiness
     players.py         GET /players and GET /players/{player_id}
     teams.py           GET /teams and GET /teams/{team_id}
-  services/            Future business logic helpers
+  services/            Analytics, synchronization, simulation, and AI orchestration
     ai_provider.py      Replaceable AI provider adapter
     ai_service.py       Game-analysis orchestration and local fallback
     __init__.py
@@ -140,10 +142,13 @@ alembic history
 
 The API does not run migrations or create tables on startup.
 
-### 6. Seed Sports Data (Optional)
+### 6. Seed Fictional Sports Data (Isolated Databases Only)
 
-After migrations have created the schema, the idempotent seed command inserts or
-updates the fictional development data. It does not create, drop, or migrate tables.
+After migrations have created the schema, the seed command inserts fictional
+development data. It is intended only for a new, isolated demo database. It refuses
+to run when provider-backed teams or players exist and refuses to overwrite a
+provider-owned team, player, or game. In particular, it cannot replace the real PHX
+team with the fictional Phoenix record. It does not create, drop, or migrate tables.
 
 ```bash
 python -m scripts.seed_sports_data
@@ -194,6 +199,18 @@ GET /players/{player_id}
 GET /games
 GET /games/{game_id}
 ```
+
+`GET /players` is paginated (`limit` defaults to 50 and is capped at 100) and
+supports `offset`, `search`, and `team_id`. Player responses preserve `is_active`
+for older clients, but new clients must use the explicit `activity_status` value:
+`verified_active`, `verified_inactive`, or `unverified`. A catalog team association
+is not a current-roster claim; `team_affiliation_status` communicates that
+separately. Team detail returns only verified-current players and includes
+`roster_status`, `roster_verified_at`, and an explanatory `roster_note`.
+
+`GET /health` is a process liveness check. `GET /ready` executes a minimal database
+query and returns HTTP 503 with a generic message while PostgreSQL is unavailable.
+Use readiness for traffic admission and liveness for process supervision.
 
 The AI analyst API includes:
 
@@ -342,6 +359,22 @@ Downgrading `20260902_02` requires every player to have a team and jersey number
 requires team/jersey pairs to be unique. Review or clean real roster data before such
 a downgrade; never test it against the normal populated database.
 
+### Apply the truthful player-status schema
+
+Revision `20261113_03` adds `players.activity_status` and
+`teams.roster_verified_at`. It is additive and deliberately backfills every existing
+player to `unverified`; legacy `is_active=False` values are not reinterpreted as proof
+that a player retired, and legacy `is_active=True` values are not promoted without a
+verified provider snapshot. The application model expects this revision, so a
+pre-migration database is not runtime-compatible with the updated code.
+
+Do not apply this revision casually to the existing populated database. Back it up,
+review the migration, and test it against a disposable copy first. This repository's
+automated migration tests upgrade and downgrade an isolated SQLite database; they do
+not touch the configured development PostgreSQL database. Downgrade removes the new
+status evidence and roster verification timestamp, so export anything operationally
+important before rolling back.
+
 ### Run controlled synchronization
 
 Teams must exist before the player catalog or games; players and games must exist
@@ -367,7 +400,8 @@ all retry waits finish before database access begins.
 
 The free player-catalog sync preserves `is_active`
 for existing players because `/v1/players` is not an authoritative active-roster
-source; catalog-only new players are conservatively stored inactive, and catalog
+source; catalog-only new players are conservatively stored inactive with
+`activity_status=unverified`, and catalog
 omissions never deactivate anyone. The separately retained active-roster operation
 may mark absent players inactive only after a verified-complete, non-empty snapshot.
 Neither operation deletes historical players. Records whose required team, player, or
@@ -395,21 +429,33 @@ within Athena's existing stat schema.
 
 ### Move from demo data safely
 
-Sync never deletes the fictional seed records. The safest transition is to create a
-new empty PostgreSQL database, run `alembic upgrade head`, and then run a bounded real
-NBA sync. If real data is synced into the existing development database, demo and NBA
-records coexist. Do not infer demo records from names or abbreviations and do not use
-ad-hoc delete commands against a database containing important data.
+Sync never deletes fictional records. The safest transition is to create a new empty
+PostgreSQL database, run `alembic upgrade head`, and then run a bounded real NBA sync.
+The demo seed will not run after provider records exist. Do not infer demo records
+from names or abbreviations and do not use ad-hoc delete commands against a database
+containing important data.
 
 Existing `/teams`, `/players`, `/games`, game-detail, and analytics routes continue to
-read normalized persisted rows. Team rosters and the player listing show active
-players, while historical players remain available by ID and through stored stats.
+read normalized persisted rows. The player directory includes provider catalog
+players with explicit uncertainty. Team rosters include only verified-current
+players. Analytics responses include availability metadata so missing box scores are
+not presented as measured zeroes.
 The AI Game Analyst continues to consume Athena request schemas and never calls the NBA
 provider.
 
-The `/ws/games/{game_id}/live` endpoint remains a deterministic simulation. Persisted
-games may now be real NBA games, but provider-backed live WebSocket polling or
-streaming is intentionally not implemented in this phase.
+The `/ws/games/{game_id}` endpoint is a deterministic simulation, never a real NBA
+live feed. Every update includes `data_kind="simulation"` and `is_simulated=true`.
+Each run starts from 0-0 and empty simulated player statistics; stored game scores,
+box scores, and historical outcomes are neither reused as mutable state nor written
+back. If both teams do not have verified-current players, the socket sends a typed
+`simulation_unavailable` message and closes cleanly instead of inventing a roster.
+
+AI analysis works without a paid provider. Responses identify
+`analysis_source` (`local_deterministic` or `external_provider`) and state that their
+evidence scope is the client-supplied game payload. Provider failures degrade to the
+local calculation without exposing internal errors. Score-only requests may submit
+an empty `player_stats` list; Athena then bypasses the optional text provider and
+returns an explicitly limited local summary instead of inventing a standout player.
 
 ### Provider troubleshooting
 
@@ -432,5 +478,8 @@ streaming is intentionally not implemented in this phase.
 - `FRONTEND_URL` controls which frontend origin is allowed by CORS.
 - Production and development schema changes are managed explicitly with Alembic;
   isolated tests may still create disposable SQLite schemas directly.
-- Refresh tokens, advanced authorization, Redis, Docker, and deployment are
-  intentionally not included yet.
+- Docker/Compose deployment assets and CI workflows are included; see
+  `docs/DEPLOYMENT.md`. The repository is deployment-ready, not publicly deployed.
+- Refresh tokens and role-based authorization are not implemented. WebSocket
+  simulation coordination is process-local, so the documented container setup uses
+  one backend worker unless a shared coordinator is introduced.
