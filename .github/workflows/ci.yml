@@ -35,10 +35,6 @@ jobs:
       DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/athena_ci
       FRONTEND_URL: http://localhost:5173
       JWT_SECRET_KEY: ci-only-secret-key-at-least-32-characters
-      NBA_DATA_PROVIDER: balldontlie
-      BALLDONTLIE_API_KEY: ""
-      OPENAI_API_KEY: ""
-
     steps:
       - name: Check out source
         uses: actions/checkout@v4

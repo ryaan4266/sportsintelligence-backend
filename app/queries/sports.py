@@ -1,10 +1,8 @@
 from dataclasses import dataclass
-from datetime import datetime
-
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload, with_loader_criteria
 
-from app.models import Game, Player, PlayerGameStat, Team
+from app.models import Player, Team
 
 
 class SportsRecordNotFound(LookupError):
@@ -40,21 +38,6 @@ def get_team(db: Session, team_id: int) -> Team:
 
     team.players.sort(key=lambda player: (player.last_name, player.first_name, player.id))
     return team
-
-
-def list_completed_games_for_team(db: Session, team_id: int) -> list[Game]:
-    statement = (
-        select(Game)
-        .options(joinedload(Game.home_team), joinedload(Game.away_team))
-        .where(
-            (Game.home_team_id == team_id) | (Game.away_team_id == team_id),
-            Game.status == "completed",
-            Game.home_score.is_not(None),
-            Game.away_score.is_not(None),
-        )
-        .order_by(Game.game_date, Game.id)
-    )
-    return list(db.scalars(statement).all())
 
 
 def list_players(
@@ -119,72 +102,6 @@ def get_player(db: Session, player_id: int) -> Player:
         raise SportsRecordNotFound("Player", player_id)
 
     return player
-
-
-def list_player_game_stats(db: Session, player_id: int) -> list[PlayerGameStat]:
-    statement = (
-        select(PlayerGameStat)
-        .join(PlayerGameStat.game)
-        .options(joinedload(PlayerGameStat.game), joinedload(PlayerGameStat.player))
-        .where(PlayerGameStat.player_id == player_id)
-        .order_by(Game.game_date.desc(), Game.id.desc())
-    )
-    return list(db.scalars(statement).all())
-
-
-def list_games(db: Session) -> list[Game]:
-    statement = (
-        select(Game)
-        .options(joinedload(Game.home_team), joinedload(Game.away_team))
-        .order_by(Game.game_date, Game.id)
-    )
-    return list(db.scalars(statement).all())
-
-
-def list_games_between(
-    db: Session,
-    *,
-    start_at: datetime,
-    end_at: datetime,
-) -> list[Game]:
-    statement = (
-        select(Game)
-        .options(joinedload(Game.home_team), joinedload(Game.away_team))
-        .where(Game.game_date >= start_at, Game.game_date < end_at)
-        .order_by(Game.game_date, Game.id)
-    )
-    return list(db.scalars(statement).all())
-
-
-def get_game(db: Session, game_id: int) -> Game:
-    statement = (
-        select(Game)
-        .options(
-            joinedload(Game.home_team),
-            joinedload(Game.away_team),
-            selectinload(Game.player_stats)
-            .joinedload(PlayerGameStat.player)
-            .joinedload(Player.team),
-        )
-        .where(Game.id == game_id)
-    )
-    game = db.scalars(statement).one_or_none()
-    if game is None:
-        raise SportsRecordNotFound("Game", game_id)
-
-    game.player_stats.sort(
-        key=lambda stat: (
-            _stat_team_id(stat) is None,
-            _stat_team_id(stat) or 0,
-            stat.player.last_name,
-            stat.player_id,
-        )
-    )
-    return game
-
-
-def _stat_team_id(stat: PlayerGameStat) -> int | None:
-    return stat.team_id if stat.team_id is not None else stat.player.team_id
 
 
 def _without_common_whitespace(value):

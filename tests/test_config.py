@@ -33,101 +33,6 @@ def test_database_url_is_required_outside_development(monkeypatch: pytest.Monkey
         _ = settings.database_url
 
 
-def test_live_game_limits_are_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("LIVE_GAME_MAX_ACTIVE_GAMES", "12")
-    monkeypatch.setenv("LIVE_GAME_MAX_CLIENTS_PER_GAME", "34")
-    monkeypatch.setenv("LIVE_GAME_SEND_TIMEOUT_SECONDS", "0.25")
-
-    settings = Settings()
-
-    assert settings.live_game_max_active_games == 12
-    assert settings.live_game_max_clients_per_game == 34
-    assert settings.live_game_send_timeout_seconds == 0.25
-
-
-def test_game_centre_limits_are_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("GAME_CENTRE_REFRESH_SECONDS", "120")
-    monkeypatch.setenv("GAME_CENTRE_STALE_AFTER_SECONDS", "600")
-    monkeypatch.setenv("GAME_CENTRE_PROVIDER_REQUESTS_PER_MINUTE", "3")
-
-    settings = Settings()
-
-    assert settings.game_centre_refresh_seconds == 120
-    assert settings.game_centre_stale_after_seconds == 600
-    assert settings.game_centre_provider_requests_per_minute == 3
-
-
-@pytest.mark.parametrize(
-    ("name", "value"),
-    [
-        ("LIVE_GAME_MAX_ACTIVE_GAMES", "0"),
-        ("LIVE_GAME_MAX_CLIENTS_PER_GAME", "0"),
-        ("LIVE_GAME_SEND_TIMEOUT_SECONDS", "0"),
-    ],
-)
-def test_live_game_configuration_rejects_unsafe_values(
-    monkeypatch: pytest.MonkeyPatch,
-    name: str,
-    value: str,
-) -> None:
-    monkeypatch.setenv(name, value)
-
-    with pytest.raises(ValueError, match=name):
-        Settings()
-
-
-def test_ai_configuration_is_optional(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-
-    settings = Settings()
-
-    assert settings.openai_api_key is None
-
-
-def test_ai_configuration_uses_environment_values(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    monkeypatch.setenv("OPENAI_MODEL", "test-model")
-    monkeypatch.setenv("AI_REQUEST_TIMEOUT_SECONDS", "2.5")
-    monkeypatch.setenv("AI_MAX_OUTPUT_TOKENS", "750")
-    monkeypatch.setenv("AI_MAX_CONCURRENT_REQUESTS", "3")
-
-    settings = Settings()
-
-    assert settings.openai_api_key == "test-key"
-    assert settings.openai_model == "test-model"
-    assert settings.ai_request_timeout_seconds == 2.5
-    assert settings.ai_max_output_tokens == 750
-    assert settings.ai_max_concurrent_requests == 3
-
-
-def test_nba_provider_configuration_is_optional_until_sync(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("BALLDONTLIE_API_KEY", raising=False)
-
-    settings = Settings()
-
-    assert settings.nba_data_provider == "balldontlie"
-    assert settings.balldontlie_api_key is None
-    assert settings.balldontlie_base_url == "https://api.balldontlie.io"
-
-
-def test_nba_provider_configuration_uses_environment_values(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("NBA_DATA_PROVIDER", "BALLDONTLIE")
-    monkeypatch.setenv("BALLDONTLIE_API_KEY", "test-provider-key")
-    monkeypatch.setenv("BALLDONTLIE_BASE_URL", "https://provider.example.test/")
-    monkeypatch.setenv("NBA_API_TIMEOUT_SECONDS", "2.5")
-
-    settings = Settings()
-
-    assert settings.nba_data_provider == "balldontlie"
-    assert settings.balldontlie_api_key == "test-provider-key"
-    assert settings.balldontlie_base_url == "https://provider.example.test"
-    assert settings.nba_api_timeout_seconds == 2.5
-
-
 def test_jwt_configuration_uses_environment_values(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("JWT_SECRET_KEY", "test-only-secret-that-is-long-enough")
     monkeypatch.setenv("JWT_ALGORITHM", "HS256")
@@ -163,25 +68,6 @@ def test_jwt_secret_rejects_short_configured_value(monkeypatch: pytest.MonkeyPat
     ],
 )
 def test_jwt_configuration_rejects_invalid_values(
-    monkeypatch: pytest.MonkeyPatch,
-    name: str,
-    value: str,
-) -> None:
-    monkeypatch.setenv(name, value)
-
-    with pytest.raises(ValueError, match=name):
-        Settings()
-
-
-@pytest.mark.parametrize(
-    ("name", "value"),
-    [
-        ("AI_REQUEST_TIMEOUT_SECONDS", "0"),
-        ("AI_MAX_OUTPUT_TOKENS", "99"),
-        ("AI_MAX_CONCURRENT_REQUESTS", "0"),
-    ],
-)
-def test_ai_configuration_rejects_out_of_range_values(
     monkeypatch: pytest.MonkeyPatch,
     name: str,
     value: str,

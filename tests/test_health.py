@@ -18,7 +18,7 @@ def test_health_returns_service_status():
 
     assert response.json() == {
         "status": "ok",
-        "service": "Athena Sports Intelligence API",
+        "service": "Athena Hidden Gems API",
     }
 
 

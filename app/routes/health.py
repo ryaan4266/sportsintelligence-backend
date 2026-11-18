@@ -15,7 +15,7 @@ router = APIRouter()
 def health_check():
     return {
         "status": "ok",
-        "service": "Athena Sports Intelligence API",
+        "service": "Athena Hidden Gems API",
     }
 
 

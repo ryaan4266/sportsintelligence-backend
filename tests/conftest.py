@@ -1,7 +1,5 @@
 from collections.abc import Generator
 from datetime import datetime, timezone
-from decimal import Decimal
-
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -10,7 +8,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
 from app.main import app
-from app.models import Game, Player, PlayerGameStat, Team
+from app.models import Player, Team
 
 
 @pytest.fixture()
@@ -84,37 +82,4 @@ def seed_test_data(session: Session) -> None:
     session.add_all([home_player, away_player])
     session.flush()
 
-    completed_game = Game(
-        home_team_id=home_team.id,
-        away_team_id=away_team.id,
-        home_score=112,
-        away_score=108,
-        game_date=datetime(2026, 1, 12, 0, 30, tzinfo=timezone.utc),
-        status="completed",
-    )
-    scheduled_game = Game(
-        home_team_id=away_team.id,
-        away_team_id=home_team.id,
-        home_score=None,
-        away_score=None,
-        game_date=datetime(2026, 2, 12, 0, 30, tzinfo=timezone.utc),
-        status="scheduled",
-    )
-    session.add_all([completed_game, scheduled_game])
-    session.flush()
-
-    session.add(
-        PlayerGameStat(
-            player_id=home_player.id,
-            game_id=completed_game.id,
-            team_id=home_team.id,
-            points=24,
-            rebounds=5,
-            assists=9,
-            steals=2,
-            blocks=1,
-            turnovers=3,
-            minutes=Decimal("32.50"),
-        )
-    )
     session.commit()
