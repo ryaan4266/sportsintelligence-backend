@@ -1,7 +1,8 @@
 # Athena Hidden Gems Backend
 
 FastAPI and PostgreSQL backend for Athena's NCAA Hidden Gems transition. NCAA data
-integration is an explicit backend command; scouting rankings are not implemented.
+integration is an explicit backend command; production scouting rankings are not
+exposed.
 
 ## Preserved foundation
 
@@ -56,3 +57,10 @@ The backend-only CollegeBasketballData integration supports explicit, idempotent
 bulk synchronization for seasons 2026 and 2027. It does not run at application
 startup or from frontend requests. See [docs/NCAA_SYNC.md](docs/NCAA_SYNC.md) for
 configuration, dry-run, execution, quota, and failure-handling details.
+
+## NCAA Impact research engine
+
+The versioned Phase 3B calculator produces deterministic, non-persisted scoring
+snapshots from stored player-season data. Its populations, formulas, eligibility,
+position handling, Hidden Gem criteria, and limitations are documented in
+[docs/NCAA_IMPACT_SCORING.md](docs/NCAA_IMPACT_SCORING.md).
