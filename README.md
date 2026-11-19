@@ -64,3 +64,7 @@ The versioned Phase 3B calculator produces deterministic, non-persisted scoring
 snapshots from stored player-season data. Its populations, formulas, eligibility,
 position handling, Hidden Gem criteria, and limitations are documented in
 [docs/NCAA_IMPACT_SCORING.md](docs/NCAA_IMPACT_SCORING.md).
+
+The public, read-only Phase 3C rankings and player discovery contracts are
+documented in [docs/NCAA_API.md](docs/NCAA_API.md). They expose cached scoring
+snapshots without persisting rankings or triggering provider requests.

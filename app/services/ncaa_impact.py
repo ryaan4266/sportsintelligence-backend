@@ -157,6 +157,15 @@ class SeasonImpactSnapshot:
     players: tuple[PlayerImpactResult, ...]
 
 
+@dataclass(frozen=True)
+class SeasonImpactData:
+    """A scored snapshot and the immutable source inputs used to build it."""
+
+    snapshot: SeasonImpactSnapshot
+    stat_rows: tuple[PlayerStatInput, ...]
+    ap_rows: tuple[APPollInput, ...]
+
+
 @dataclass
 class _Aggregate:
     athlete_id: int
@@ -304,7 +313,7 @@ class NCAAImpactCalculator:
             (
                 aggregate.position_group,
                 aggregate.position_handling,
-            ) = _position_group(aggregate.raw_positions)
+            ) = map_position_group(aggregate.raw_positions)
             aggregate.games = _strict_sum_int(aggregate.rows, "games")
             aggregate.minutes = _strict_sum_decimal(aggregate.rows, "minutes")
             aggregate.totals = {
@@ -657,9 +666,16 @@ class NCAAImpactScoringService:
         self.calculator = NCAAImpactCalculator()
 
     def score_season(self, season: int) -> SeasonImpactSnapshot:
+        return self.load_season_data(season).snapshot
+
+    def load_season_data(self, season: int) -> SeasonImpactData:
         stat_rows = self._load_stats(season)
         ap_rows = self._load_ap_rows(season)
-        return self.calculator.calculate(season, stat_rows, ap_rows)
+        return SeasonImpactData(
+            snapshot=self.calculator.calculate(season, stat_rows, ap_rows),
+            stat_rows=tuple(stat_rows),
+            ap_rows=tuple(ap_rows),
+        )
 
     def _load_stats(self, season: int) -> list[PlayerStatInput]:
         rows = self.session.execute(
@@ -750,7 +766,7 @@ class NCAAImpactScoringService:
         ]
 
 
-def _position_group(
+def map_position_group(
     raw_positions: tuple[str, ...],
 ) -> tuple[PositionGroup, str]:
     mapping: dict[str, PositionGroup] = {

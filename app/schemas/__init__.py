@@ -1,4 +1,10 @@
 from app.schemas.auth import TokenResponse, UserLogin, UserRead, UserRegister
+from app.schemas.ncaa import (
+    NCAAMethodologyResponse,
+    NCAAPlayerDetailResponse,
+    NCAAPlayerDiscoveryPageResponse,
+    NCAARankingsResponse,
+)
 from app.schemas.sports import (
     PlayerCreate,
     PlayerDetailResponse,
@@ -13,6 +19,10 @@ from app.schemas.sports import (
 )
 
 __all__ = [
+    "NCAAMethodologyResponse",
+    "NCAAPlayerDetailResponse",
+    "NCAAPlayerDiscoveryPageResponse",
+    "NCAARankingsResponse",
     "PlayerCreate",
     "PlayerDetailResponse",
     "PlayerDirectoryItemResponse",
