@@ -89,6 +89,7 @@ class NormalizedPlayerSeasonStat:
 @dataclass(frozen=True)
 class NormalizedAPPollEntry:
     season: int
+    poll_type: str
     season_type: str
     week: int
     poll_date: datetime | None
@@ -235,12 +236,13 @@ def normalize_ap_rankings(
                 f"poll season {season} does not match requested season "
                 f"{expected_season}"
             )
-        poll_type = _required_string(row, "pollType", "AP poll").lower()
-        if poll_type != "ap":
-            raise NCAADataValidationError(f"unexpected poll type {poll_type!r}")
+        poll_type = _normalize_ap_poll_type(
+            _required_string(row, "pollType", "AP poll")
+        )
         normalized.append(
             NormalizedAPPollEntry(
                 season=season,
+                poll_type=poll_type,
                 season_type=_required_string(row, "seasonType", "AP poll"),
                 week=_required_int(row, "week", "AP poll"),
                 poll_date=_optional_datetime(row.get("pollDate"), "pollDate"),
@@ -253,6 +255,13 @@ def normalize_ap_rankings(
             )
         )
     return tuple(normalized)
+
+
+def _normalize_ap_poll_type(value: str) -> str:
+    normalized = " ".join(value.split()).casefold()
+    if normalized not in {"ap", "ap top 25"}:
+        raise NCAADataValidationError(f"unexpected poll type {normalized!r}")
+    return "ap"
 
 
 def _normalize_athlete(

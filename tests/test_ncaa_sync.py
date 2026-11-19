@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.models import (
     NCAAAPPollRanking,
+    NCAAAPPollSnapshot,
     NCAAAthlete,
     NCAADataSyncRun,
     NCAAExternalPlayerIdentity,
@@ -125,6 +126,29 @@ def test_sync_updates_provider_corrections_without_duplicate_rows(
         db_session.scalar(select(func.count(NCAAPlayerSeasonStat.id)))
         == original_count
     )
+
+
+def test_ap_top_25_sync_is_idempotent_and_preserves_null_ranking(
+    db_session: Session,
+) -> None:
+    client = FakeCBBDClient()
+    service = NCAASynchronizationService(
+        db_session, client, min_refresh_minutes=0
+    )
+    service.sync_dataset(2027, "directory", force=True)
+
+    first = service.sync_dataset(2027, "rankings", force=True)
+    second = service.sync_dataset(2027, "rankings", force=True)
+
+    assert first.status == "succeeded"
+    assert second.created == 0
+    assert db_session.scalar(select(func.count(NCAAAPPollSnapshot.id))) == 1
+    assert db_session.scalar(select(func.count(NCAAAPPollRanking.id))) == 2
+    null_rank = db_session.scalar(
+        select(NCAAAPPollRanking).where(NCAAAPPollRanking.points == 2)
+    )
+    assert null_rank is not None
+    assert null_rank.ranking is None
 
 
 def test_failed_dataset_rolls_back_data_and_records_failure(
@@ -299,7 +323,7 @@ def _rankings_payload():
             "season": 2027,
             "seasonType": "regular",
             "week": 1,
-            "pollType": "AP",
+            "pollType": "AP Top 25",
             "pollDate": None,
             "teamId": 10,
             "ranking": 1,
@@ -310,7 +334,7 @@ def _rankings_payload():
             "season": 2027,
             "seasonType": "regular",
             "week": 1,
-            "pollType": "AP",
+            "pollType": "AP Top 25",
             "pollDate": None,
             "teamId": 11,
             "ranking": None,
@@ -321,7 +345,7 @@ def _rankings_payload():
             "season": 2027,
             "seasonType": "regular",
             "week": 1,
-            "pollType": "AP",
+            "pollType": "AP Top 25",
             "teamId": 999,
             "ranking": 3,
             "points": 10,
