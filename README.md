@@ -1,8 +1,7 @@
 # Athena Hidden Gems Backend
 
-FastAPI and PostgreSQL foundation for Athena's NCAA Hidden Gems transition.
-Phase 0C intentionally exposes only authentication, health, and readiness APIs.
-NCAA data integration and scouting features are not part of this milestone.
+FastAPI and PostgreSQL backend for Athena's NCAA Hidden Gems transition. NCAA data
+integration is an explicit backend command; scouting rankings are not implemented.
 
 ## Preserved foundation
 
@@ -50,3 +49,10 @@ git diff --check
 
 Alembic operations are explicit release actions. Do not apply migrations to a
 populated database without a reviewed migration and backup plan.
+
+## NCAA synchronization
+
+The backend-only CollegeBasketballData integration supports explicit, idempotent
+bulk synchronization for seasons 2026 and 2027. It does not run at application
+startup or from frontend requests. See [docs/NCAA_SYNC.md](docs/NCAA_SYNC.md) for
+configuration, dry-run, execution, quota, and failure-handling details.

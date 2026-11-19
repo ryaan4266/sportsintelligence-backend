@@ -15,6 +15,7 @@ RUN pip install --no-cache-dir --requirement requirements.txt
 COPY --chown=athena:athena alembic.ini ./
 COPY --chown=athena:athena alembic ./alembic
 COPY --chown=athena:athena app ./app
+COPY --chown=athena:athena scripts ./scripts
 
 USER athena
 
