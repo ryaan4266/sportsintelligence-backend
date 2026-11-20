@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 NCAAPositionGroup = Literal["Guard", "Forward", "Center", "Unknown"]
@@ -170,6 +170,120 @@ class NCAAPlayerDetailResponse(BaseModel):
     methodology_version: str
     snapshot_id: str
     data_cutoff: datetime | None
+
+
+class NCAAPlayerComparisonSelection(BaseModel):
+    athlete_id: int = Field(gt=0)
+    season: int
+
+
+class NCAAPlayerComparisonRequest(BaseModel):
+    selections: list[NCAAPlayerComparisonSelection] = Field(
+        min_length=2,
+        max_length=3,
+    )
+
+    @model_validator(mode="after")
+    def selections_must_be_unique(self) -> "NCAAPlayerComparisonRequest":
+        keys = {(item.athlete_id, item.season) for item in self.selections}
+        if len(keys) != len(self.selections):
+            raise ValueError("comparison selections must be unique athlete-season pairs")
+        return self
+
+
+class NCAAComparisonTotalsResponse(BaseModel):
+    games: int | None
+    starts: int | None
+    minutes: float | None
+    points: int | None
+    rebounds: int | None
+    offensive_rebounds: int | None
+    defensive_rebounds: int | None
+    assists: int | None
+    steals: int | None
+    blocks: int | None
+    turnovers: int | None
+    fouls: int | None
+
+
+class NCAAComparisonPer40Response(BaseModel):
+    points: float | None
+    rebounds: float | None
+    offensive_rebounds: float | None
+    defensive_rebounds: float | None
+    assists: float | None
+    steals: float | None
+    blocks: float | None
+    turnovers: float | None
+    fouls: float | None
+
+
+class NCAAShootingLineResponse(BaseModel):
+    made: int | None
+    attempted: int | None
+    percentage: float | None
+
+
+class NCAAComparisonShootingResponse(BaseModel):
+    field_goals: NCAAShootingLineResponse
+    two_point: NCAAShootingLineResponse
+    three_point: NCAAShootingLineResponse
+    free_throws: NCAAShootingLineResponse
+    observed_true_shooting: float | None
+    stabilized_true_shooting: float | None
+
+
+class NCAAComparisonPopulationResponse(BaseModel):
+    season: int
+    season_status: NCAASeasonStatus
+    snapshot_id: str
+    data_cutoff: datetime | None
+    eligible_population: int = Field(ge=0)
+    ineligible_population: int = Field(ge=0)
+    percentile_population: str
+
+
+class NCAAComparisonPolicyResponse(BaseModel):
+    impact_score_comparison: Literal["same_season_only"]
+    universal_winner: Literal["not_calculated"]
+    null_handling: Literal["preserved"]
+
+
+class NCAAComparisonPlayerResponse(BaseModel):
+    athlete_id: int
+    display_name: str
+    season: int
+    season_status: NCAASeasonStatus
+    affiliations: list[NCAATeamAffiliationResponse]
+    raw_positions: list[str]
+    position_group: NCAAPositionGroup
+    position_handling: str
+    on_roster: bool
+    has_statistics: bool
+    statistics: NCAAComparisonTotalsResponse | None
+    per_40: NCAAComparisonPer40Response | None
+    shooting: NCAAComparisonShootingResponse | None
+    eligible: bool
+    eligibility_reasons: list[str]
+    provisional: bool
+    rank: int | None
+    impact_score: float | None = Field(default=None, ge=0, le=100)
+    impact_percentile: float | None = Field(default=None, ge=0, le=1)
+    confidence: NCAASampleConfidenceResponse | None
+    components: list[NCAAImpactComponentResponse]
+    hidden_gem: NCAAHiddenGemResponse | None
+    methodology_version: str
+    snapshot_id: str
+    data_cutoff: datetime | None
+
+
+class NCAAPlayerComparisonResponse(BaseModel):
+    methodology_version: str
+    same_season: bool
+    policy: NCAAComparisonPolicyResponse
+    populations: list[NCAAComparisonPopulationResponse]
+    warnings: list[str]
+    players: list[NCAAComparisonPlayerResponse]
 
 
 class NCAAMethodologyComponentResponse(BaseModel):

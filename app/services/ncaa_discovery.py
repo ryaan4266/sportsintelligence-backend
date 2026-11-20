@@ -8,7 +8,9 @@ from time import monotonic
 from sqlalchemy.orm import Session
 
 from app.queries import (
+    NCAAComparisonStatRow,
     get_ncaa_athlete_identity,
+    list_ncaa_comparison_stat_rows,
     list_ncaa_roster_rows,
     list_ncaa_season_descriptors,
 )
@@ -16,12 +18,20 @@ from app.schemas.ncaa import (
     NCAAAPContextResponse,
     NCAAAPTeamEvidenceResponse,
     NCAAAvailableSeasonResponse,
+    NCAAComparisonPer40Response,
+    NCAAComparisonPlayerResponse,
+    NCAAComparisonPolicyResponse,
+    NCAAComparisonPopulationResponse,
+    NCAAComparisonShootingResponse,
+    NCAAComparisonTotalsResponse,
     NCAAEligibilityResponse,
     NCAAHiddenGemResponse,
     NCAAImpactComponentResponse,
     NCAAMethodologyComponentResponse,
     NCAAMethodologyResponse,
     NCAAPagination,
+    NCAAPlayerComparisonResponse,
+    NCAAPlayerComparisonSelection,
     NCAAPlayerDetailResponse,
     NCAAPlayerDiscoveryPageResponse,
     NCAAPlayerDiscoveryResponse,
@@ -30,6 +40,7 @@ from app.schemas.ncaa import (
     NCAARankingsResponse,
     NCAASampleConfidenceResponse,
     NCAASeasonStatisticsResponse,
+    NCAAShootingLineResponse,
     NCAATeamAffiliationResponse,
 )
 from app.services.ncaa_impact import (
@@ -269,6 +280,89 @@ class NCAAImpactReadService:
             methodology_version=METHODOLOGY_VERSION,
             snapshot_id=snapshot.metadata.snapshot_id,
             data_cutoff=snapshot.metadata.data_cutoff,
+        )
+
+    def player_comparisons(
+        self,
+        selections: list[NCAAPlayerComparisonSelection],
+    ) -> NCAAPlayerComparisonResponse:
+        seasons = sorted({selection.season for selection in selections})
+        contexts = {season: self._context(season) for season in seasons}
+        selected_players: dict[tuple[int, int], _SeasonPlayer] = {}
+
+        for selection in selections:
+            player = contexts[selection.season].players_by_id.get(selection.athlete_id)
+            if player is None:
+                raise NCAAPlayerNotFound(
+                    f"NCAA athlete {selection.athlete_id} has no Division I data "
+                    f"for season {selection.season}"
+                )
+            selected_players[(selection.athlete_id, selection.season)] = player
+
+        comparison_rows: dict[tuple[int, int], list[NCAAComparisonStatRow]] = {}
+        for season in seasons:
+            athlete_ids = [
+                selection.athlete_id
+                for selection in selections
+                if selection.season == season
+            ]
+            for row in list_ncaa_comparison_stat_rows(
+                self.session,
+                season,
+                athlete_ids,
+            ):
+                comparison_rows.setdefault((row.athlete_id, season), []).append(row)
+
+        players = [
+            self._comparison_player(
+                selected_players[(selection.athlete_id, selection.season)],
+                selection.season,
+                contexts[selection.season],
+                tuple(
+                    comparison_rows.get(
+                        (selection.athlete_id, selection.season),
+                        [],
+                    )
+                ),
+            )
+            for selection in selections
+        ]
+        same_season = len(seasons) == 1
+        warnings: list[str] = []
+        if not same_season:
+            warnings.append(
+                "Impact Scores, ranks, and percentiles are season-relative and "
+                "must not be compared directly across seasons."
+            )
+        if any(player.provisional for player in players):
+            warnings.append(
+                "Provisional-season statistics and rankings can change as the "
+                "season sample grows."
+            )
+        if len({player.position_group for player in players}) > 1:
+            warnings.append(
+                "Position percentiles use different peer populations for players "
+                "in different position groups."
+            )
+        if any(not player.has_statistics for player in players):
+            warnings.append(
+                "Roster-only athletes have no statistical or scoring comparison."
+            )
+
+        return NCAAPlayerComparisonResponse(
+            methodology_version=METHODOLOGY_VERSION,
+            same_season=same_season,
+            policy=NCAAComparisonPolicyResponse(
+                impact_score_comparison="same_season_only",
+                universal_winner="not_calculated",
+                null_handling="preserved",
+            ),
+            populations=[
+                self._comparison_population(contexts[season].snapshot)
+                for season in seasons
+            ],
+            warnings=warnings,
+            players=players,
         )
 
     def methodology(self) -> NCAAMethodologyResponse:
@@ -551,6 +645,183 @@ class NCAAImpactReadService:
             has_statistics=False,
             on_roster=True,
         )
+
+    def _comparison_player(
+        self,
+        player: _SeasonPlayer,
+        season: int,
+        context: _SeasonContext,
+        rows: tuple[NCAAComparisonStatRow, ...],
+    ) -> NCAAComparisonPlayerResponse:
+        result = player.result
+        snapshot = context.snapshot
+        return NCAAComparisonPlayerResponse(
+            athlete_id=player.athlete_id,
+            display_name=player.display_name,
+            season=season,
+            season_status=self._season_status(season),
+            affiliations=self._affiliation_responses(player.affiliations),
+            raw_positions=list(player.raw_positions),
+            position_group=player.position_group,
+            position_handling=player.position_handling,
+            on_roster=player.on_roster,
+            has_statistics=bool(rows),
+            statistics=self._comparison_totals(rows),
+            per_40=self._comparison_per_40(rows),
+            shooting=self._comparison_shooting(rows, result),
+            eligible=result.eligible if result else False,
+            eligibility_reasons=(
+                list(result.eligibility_reasons)
+                if result
+                else ["no_season_statistics"]
+            ),
+            provisional=(
+                result.provisional
+                if result
+                else self._season_status(season) == "provisional"
+            ),
+            rank=result.rank if result else None,
+            impact_score=self._number(result.impact_score) if result else None,
+            impact_percentile=(
+                self._number(result.impact_percentile) if result else None
+            ),
+            confidence=self._confidence(result),
+            components=self._components(result),
+            hidden_gem=self._hidden_gem(result),
+            methodology_version=METHODOLOGY_VERSION,
+            snapshot_id=snapshot.metadata.snapshot_id,
+            data_cutoff=snapshot.metadata.data_cutoff,
+        )
+
+    def _comparison_population(
+        self,
+        snapshot: SeasonImpactSnapshot,
+    ) -> NCAAComparisonPopulationResponse:
+        metadata = snapshot.metadata
+        return NCAAComparisonPopulationResponse(
+            season=metadata.season,
+            season_status=self._season_status(metadata.season),
+            snapshot_id=metadata.snapshot_id,
+            data_cutoff=metadata.data_cutoff,
+            eligible_population=metadata.eligible_athletes,
+            ineligible_population=metadata.ineligible_athletes,
+            percentile_population=metadata.percentile_population,
+        )
+
+    def _comparison_totals(
+        self,
+        rows: tuple[NCAAComparisonStatRow, ...],
+    ) -> NCAAComparisonTotalsResponse | None:
+        if not rows:
+            return None
+        return NCAAComparisonTotalsResponse(
+            games=self._strict_comparison_sum(rows, "games", integer=True),
+            starts=self._strict_comparison_sum(rows, "starts", integer=True),
+            minutes=self._number(self._strict_comparison_sum(rows, "minutes")),
+            points=self._strict_comparison_sum(rows, "points", integer=True),
+            rebounds=self._strict_comparison_sum(rows, "rebounds", integer=True),
+            offensive_rebounds=self._strict_comparison_sum(
+                rows, "offensive_rebounds", integer=True
+            ),
+            defensive_rebounds=self._strict_comparison_sum(
+                rows, "defensive_rebounds", integer=True
+            ),
+            assists=self._strict_comparison_sum(rows, "assists", integer=True),
+            steals=self._strict_comparison_sum(rows, "steals", integer=True),
+            blocks=self._strict_comparison_sum(rows, "blocks", integer=True),
+            turnovers=self._strict_comparison_sum(rows, "turnovers", integer=True),
+            fouls=self._strict_comparison_sum(rows, "fouls", integer=True),
+        )
+
+    def _comparison_per_40(
+        self,
+        rows: tuple[NCAAComparisonStatRow, ...],
+    ) -> NCAAComparisonPer40Response | None:
+        if not rows:
+            return None
+        minutes = self._strict_comparison_sum(rows, "minutes")
+        fields = (
+            "points",
+            "rebounds",
+            "offensive_rebounds",
+            "defensive_rebounds",
+            "assists",
+            "steals",
+            "blocks",
+            "turnovers",
+            "fouls",
+        )
+        values: dict[str, float | None] = {}
+        for field_name in fields:
+            total = self._strict_comparison_sum(rows, field_name)
+            rate = (
+                Decimal("40") * total / minutes
+                if total is not None and minutes is not None and minutes > 0
+                else None
+            )
+            values[field_name] = self._number(rate)
+        return NCAAComparisonPer40Response(**values)
+
+    def _comparison_shooting(
+        self,
+        rows: tuple[NCAAComparisonStatRow, ...],
+        result: PlayerImpactResult | None,
+    ) -> NCAAComparisonShootingResponse | None:
+        if not rows:
+            return None
+        efficiency = result.components.get("scoring_efficiency") if result else None
+        return NCAAComparisonShootingResponse(
+            field_goals=self._shooting_line(
+                rows, "field_goals_made", "field_goals_attempted"
+            ),
+            two_point=self._shooting_line(
+                rows, "two_point_made", "two_point_attempted"
+            ),
+            three_point=self._shooting_line(
+                rows, "three_point_made", "three_point_attempted"
+            ),
+            free_throws=self._shooting_line(
+                rows, "free_throws_made", "free_throws_attempted"
+            ),
+            observed_true_shooting=(
+                self._number(efficiency.observed) if efficiency else None
+            ),
+            stabilized_true_shooting=(
+                self._number(efficiency.stabilized) if efficiency else None
+            ),
+        )
+
+    def _shooting_line(
+        self,
+        rows: tuple[NCAAComparisonStatRow, ...],
+        made_field: str,
+        attempted_field: str,
+    ) -> NCAAShootingLineResponse:
+        made = self._strict_comparison_sum(rows, made_field, integer=True)
+        attempted = self._strict_comparison_sum(rows, attempted_field, integer=True)
+        percentage = (
+            Decimal(made) / Decimal(attempted)
+            if made is not None and attempted is not None and attempted > 0
+            else None
+        )
+        return NCAAShootingLineResponse(
+            made=made,
+            attempted=attempted,
+            percentage=self._number(percentage),
+        )
+
+    @staticmethod
+    def _strict_comparison_sum(
+        rows: tuple[NCAAComparisonStatRow, ...],
+        field_name: str,
+        *,
+        integer: bool = False,
+    ):
+        values = [getattr(row, field_name) for row in rows]
+        if any(value is None for value in values):
+            return None
+        total = sum((Decimal(str(value)) for value in values), Decimal("0"))
+        return int(total) if integer else total
 
     @staticmethod
     def _pagination(total: int, limit: int, offset: int) -> NCAAPagination:

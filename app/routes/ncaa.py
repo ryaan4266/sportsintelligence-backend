@@ -6,6 +6,8 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.schemas.ncaa import (
     NCAAMethodologyResponse,
+    NCAAPlayerComparisonRequest,
+    NCAAPlayerComparisonResponse,
     NCAAPlayerDetailResponse,
     NCAAPlayerDiscoveryPageResponse,
     NCAARankingsResponse,
@@ -26,6 +28,22 @@ Offset = Annotated[int, Query(ge=0, le=10_000)]
 Search = Annotated[str | None, Query(max_length=100)]
 Conference = Annotated[str | None, Query(max_length=30)]
 Position = Annotated[str | None, Query(max_length=20)]
+
+
+@router.post(
+    "/player-comparisons",
+    response_model=NCAAPlayerComparisonResponse,
+)
+def compare_ncaa_players(
+    request: NCAAPlayerComparisonRequest,
+    db: DbSession,
+) -> NCAAPlayerComparisonResponse:
+    try:
+        return NCAAImpactReadService(db).player_comparisons(request.selections)
+    except UnsupportedNCAASeason as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except NCAAPlayerNotFound as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
 
 
 @router.get("/rankings", response_model=NCAARankingsResponse)

@@ -47,6 +47,35 @@ AP evidence is program-level context only. A null AP rank is preserved and is no
 reported as Top 25. AP absence is never described as proof that an individual is
 unscouted.
 
+### `POST /ncaa/player-comparisons`
+
+Accepts two or three unique athlete-season selections:
+
+```json
+{
+  "selections": [
+    {"athlete_id": 101, "season": 2027},
+    {"athlete_id": 205, "season": 2027}
+  ]
+}
+```
+
+The response preserves selection order and includes season affiliations, roster
+measurements, totals, per-40 rates, shooting lines, observed and stabilized true
+shooting, Impact Score components, rank, percentiles, reliability, eligibility,
+provisional status, and Hidden Gem classification. Roster-only athletes remain in
+the response with null statistical groups and no score.
+
+Each distinct season has its own snapshot and comparison-population metadata.
+Mixed-season requests include an explicit warning because Impact Scores, ranks,
+and percentiles are season-relative. The endpoint does not calculate a universal
+winner or cross-season score differences. Missing values remain null, and an
+aggregate is null when any constituent team row is missing that value.
+
+The operation is read-only despite using POST for its structured request body. It
+uses one cached scoring context and one batched comparison-stat query per distinct
+season; it never invokes CollegeBasketballData.
+
 ### `GET /ncaa/methodology`
 
 Returns the active version, component weights, stabilization constants, position

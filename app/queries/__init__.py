@@ -1,8 +1,10 @@
 from app.queries.ncaa import (
     NCAAAthleteIdentity,
+    NCAAComparisonStatRow,
     NCAARosterPlayerRow,
     NCAASeasonDescriptor,
     get_ncaa_athlete_identity,
+    list_ncaa_comparison_stat_rows,
     list_ncaa_roster_rows,
     list_ncaa_season_descriptors,
 )
@@ -17,6 +19,7 @@ from app.queries.users import authenticate_user, create_user, get_user_by_email,
 
 __all__ = [
     "NCAAAthleteIdentity",
+    "NCAAComparisonStatRow",
     "NCAARosterPlayerRow",
     "NCAASeasonDescriptor",
     "SportsRecordNotFound",
@@ -28,6 +31,7 @@ __all__ = [
     "get_user_by_email",
     "get_user_by_id",
     "list_players",
+    "list_ncaa_comparison_stat_rows",
     "list_ncaa_roster_rows",
     "list_ncaa_season_descriptors",
     "list_teams",

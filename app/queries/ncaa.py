@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -46,6 +47,82 @@ class NCAASeasonDescriptor:
     is_current: bool
     stat_count: int
     data_cutoff: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class NCAAComparisonStatRow:
+    athlete_id: int
+    games: int | None
+    starts: int | None
+    minutes: Decimal | None
+    points: int | None
+    rebounds: int | None
+    offensive_rebounds: int | None
+    defensive_rebounds: int | None
+    assists: int | None
+    steals: int | None
+    blocks: int | None
+    turnovers: int | None
+    fouls: int | None
+    field_goals_made: int | None
+    field_goals_attempted: int | None
+    two_point_made: int | None
+    two_point_attempted: int | None
+    three_point_made: int | None
+    three_point_attempted: int | None
+    free_throws_made: int | None
+    free_throws_attempted: int | None
+
+
+def list_ncaa_comparison_stat_rows(
+    db: Session,
+    season: int,
+    athlete_ids: list[int] | tuple[int, ...],
+) -> list[NCAAComparisonStatRow]:
+    unique_ids = tuple(sorted(set(athlete_ids)))
+    if not unique_ids:
+        return []
+    rows = db.execute(
+        select(
+            NCAAPlayerSeasonStat.athlete_id,
+            NCAAPlayerSeasonStat.games,
+            NCAAPlayerSeasonStat.starts,
+            NCAAPlayerSeasonStat.minutes,
+            NCAAPlayerSeasonStat.points,
+            NCAAPlayerSeasonStat.rebounds,
+            NCAAPlayerSeasonStat.offensive_rebounds,
+            NCAAPlayerSeasonStat.defensive_rebounds,
+            NCAAPlayerSeasonStat.assists,
+            NCAAPlayerSeasonStat.steals,
+            NCAAPlayerSeasonStat.blocks,
+            NCAAPlayerSeasonStat.turnovers,
+            NCAAPlayerSeasonStat.fouls,
+            NCAAPlayerSeasonStat.field_goals_made,
+            NCAAPlayerSeasonStat.field_goals_attempted,
+            NCAAPlayerSeasonStat.two_point_made,
+            NCAAPlayerSeasonStat.two_point_attempted,
+            NCAAPlayerSeasonStat.three_point_made,
+            NCAAPlayerSeasonStat.three_point_attempted,
+            NCAAPlayerSeasonStat.free_throws_made,
+            NCAAPlayerSeasonStat.free_throws_attempted,
+        )
+        .join(NCAASeason, NCAASeason.id == NCAAPlayerSeasonStat.season_id)
+        .join(
+            NCAATeamSeason,
+            (NCAATeamSeason.season_id == NCAAPlayerSeasonStat.season_id)
+            & (NCAATeamSeason.team_id == NCAAPlayerSeasonStat.team_id),
+        )
+        .where(
+            NCAASeason.ending_year == season,
+            NCAATeamSeason.is_division_i.is_(True),
+            NCAAPlayerSeasonStat.athlete_id.in_(unique_ids),
+        )
+        .order_by(
+            NCAAPlayerSeasonStat.athlete_id,
+            NCAAPlayerSeasonStat.team_id,
+        )
+    ).all()
+    return [NCAAComparisonStatRow(**row._mapping) for row in rows]
 
 
 def list_ncaa_roster_rows(
