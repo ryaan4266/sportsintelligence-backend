@@ -66,3 +66,15 @@ Each persisted dataset attempt creates an `ncaa_data_sync_runs` audit row contai
 status, timestamps, provider request count, received/applied counts, and a controlled
 failure message. A dataset failure rolls back its data transaction while retaining
 the failed attempt record. Dry runs retain neither data nor audit rows.
+
+## Game-level synchronization
+
+Games and player box scores use a separate bounded command because the provider
+documents hard response limits and no pagination. The pipeline uses inclusive UTC
+date windows, recursively splits likely capped responses, keeps non-Division-I
+opponents without reclassifying them, quarantines identity conflicts, and never
+deletes historical rows merely because a later response omits them.
+
+See [NCAA_GAME_SYNC.md](NCAA_GAME_SYNC.md) for the offline-tested Phase 5C.2 contract,
+operator command, discrepancy representation, unimplemented discrepancy-table
+proposal, and the approvals required before any live request or database backfill.

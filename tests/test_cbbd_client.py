@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 import httpx
 import pytest
 
@@ -106,4 +108,76 @@ def test_client_reports_timeout_without_retrying_or_exposing_key() -> None:
 
     assert calls == 1
     assert "test-secret-key" not in str(error.value)
+
+
+def test_game_endpoints_use_validated_inclusive_utc_bounds() -> None:
+    seen: list[tuple[str, dict[str, str]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, dict(request.url.params)))
+        return httpx.Response(
+            200,
+            json=[],
+            headers={"X-CallLimit-Remaining": "812"},
+        )
+
+    client = _client(handler)
+    start = datetime(2026, 11, 1, tzinfo=UTC)
+    end = datetime(2026, 11, 14, 23, 59, 59, 999000, tzinfo=UTC)
+
+    assert client.get_games(2027, start_date=start, end_date=end) == []
+    assert client.get_game_player_stats(2027, start_date=start, end_date=end) == []
+
+    assert seen == [
+        (
+            "/games",
+            {
+                "season": "2027",
+                "startDateRange": "2026-11-01T00:00:00.000Z",
+                "endDateRange": "2026-11-14T23:59:59.999Z",
+            },
+        ),
+        (
+            "/games/players",
+            {
+                "season": "2027",
+                "startDateRange": "2026-11-01T00:00:00.000Z",
+                "endDateRange": "2026-11-14T23:59:59.999Z",
+            },
+        ),
+    ]
+    assert client.remaining_calls == 812
+
+
+def test_game_endpoint_rejects_invalid_bounds_before_requesting() -> None:
+    calls = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json=[])
+
+    client = _client(handler)
+    aware = datetime(2026, 11, 1, tzinfo=UTC)
+
+    with pytest.raises(ValueError, match="timezone-aware"):
+        client.get_games(
+            2027,
+            start_date=datetime(2026, 11, 1),
+            end_date=aware,
+        )
+    with pytest.raises(ValueError, match="before or equal"):
+        client.get_games(
+            2027,
+            start_date=aware,
+            end_date=datetime(2026, 10, 31, tzinfo=UTC),
+        )
+    with pytest.raises(ValueError, match="aligned to milliseconds"):
+        client.get_games(
+            2027,
+            start_date=aware.replace(microsecond=1),
+            end_date=aware,
+        )
+
+    assert calls == 0
 

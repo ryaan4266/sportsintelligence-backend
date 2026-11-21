@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -150,6 +151,30 @@ class CollegeBasketballDataClient:
             "/rankings", params={"season": season, "pollType": "ap"}
         )
 
+    def get_games(
+        self,
+        season: int,
+        *,
+        start_date: datetime,
+        end_date: datetime,
+    ) -> list[dict[str, Any]]:
+        return self._get_list(
+            "/games",
+            params=_game_query_params(season, start_date, end_date),
+        )
+
+    def get_game_player_stats(
+        self,
+        season: int,
+        *,
+        start_date: datetime,
+        end_date: datetime,
+    ) -> list[dict[str, Any]]:
+        return self._get_list(
+            "/games/players",
+            params=_game_query_params(season, start_date, end_date),
+        )
+
     def set_confirmed_remaining_calls(self, remaining_calls: int) -> None:
         """Reuse a quota value obtained explicitly during the same operator run."""
         if remaining_calls < 0:
@@ -224,10 +249,18 @@ class CollegeBasketballDataClient:
             ) from exc
 
     def _update_quota_from_headers(self, headers: httpx.Headers) -> bool:
-        remaining = headers.get("x-ratelimit-remaining") or headers.get(
-            "ratelimit-remaining"
+        remaining = (
+            headers.get("x-calllimit-remaining")
+            or headers.get("calllimit-remaining")
+            or headers.get("x-ratelimit-remaining")
+            or headers.get("ratelimit-remaining")
         )
-        limit = headers.get("x-ratelimit-limit") or headers.get("ratelimit-limit")
+        limit = (
+            headers.get("x-calllimit-limit")
+            or headers.get("calllimit-limit")
+            or headers.get("x-ratelimit-limit")
+            or headers.get("ratelimit-limit")
+        )
         parsed_remaining = _optional_int(remaining)
         parsed_limit = _optional_int(limit)
         if parsed_remaining is not None:
@@ -251,3 +284,36 @@ def _optional_string(value: object) -> str | None:
         return None
     string_value = str(value).strip()
     return string_value or None
+
+
+def _game_query_params(
+    season: int,
+    start_date: datetime,
+    end_date: datetime,
+) -> dict[str, int | str]:
+    if isinstance(season, bool) or not isinstance(season, int) or season < 1893:
+        raise ValueError("season must be an integer ending year")
+    start = _as_utc_datetime(start_date, "start_date")
+    end = _as_utc_datetime(end_date, "end_date")
+    if start > end:
+        raise ValueError("start_date must be before or equal to end_date")
+    return {
+        "season": season,
+        "startDateRange": _format_utc_datetime(start),
+        "endDateRange": _format_utc_datetime(end),
+    }
+
+
+def _as_utc_datetime(value: datetime, field: str) -> datetime:
+    if not isinstance(value, datetime):
+        raise TypeError(f"{field} must be a datetime")
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{field} must be timezone-aware")
+    normalized = value.astimezone(UTC)
+    if normalized.microsecond % 1_000:
+        raise ValueError(f"{field} must be aligned to milliseconds")
+    return normalized
+
+
+def _format_utc_datetime(value: datetime) -> str:
+    return value.isoformat(timespec="milliseconds").replace("+00:00", "Z")
