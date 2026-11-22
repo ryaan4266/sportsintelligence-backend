@@ -22,6 +22,7 @@ NCAA_TABLES = {
     "ncaa_player_season_stats",
     "ncaa_roster_memberships",
     "ncaa_seasons",
+    "ncaa_sync_discrepancies",
     "ncaa_team_seasons",
     "ncaa_teams",
 }
@@ -259,9 +260,86 @@ def test_ncaa_migration_is_additive_and_has_expected_keys(
         column["name"]: column
         for column in inspector.get_columns("ncaa_roster_memberships")
     }["raw_position"]["nullable"] is True
+    discrepancy_foreign_keys = {
+        tuple(foreign_key["constrained_columns"]): foreign_key["referred_table"]
+        for foreign_key in inspector.get_foreign_keys(
+            "ncaa_sync_discrepancies"
+        )
+    }
+    assert discrepancy_foreign_keys == {
+        ("sync_run_id",): "ncaa_data_sync_runs"
+    }
+    discrepancy_uniques = {
+        constraint["name"]
+        for constraint in inspector.get_unique_constraints(
+            "ncaa_sync_discrepancies"
+        )
+    }
+    assert "uq_ncaa_sync_discrepancies_run_fingerprint" in (
+        discrepancy_uniques
+    )
+    discrepancy_indexes = {
+        index["name"]
+        for index in inspector.get_indexes("ncaa_sync_discrepancies")
+    }
+    assert discrepancy_indexes == {
+        "ix_ncaa_sync_discrepancies_code_created_at",
+        "ix_ncaa_sync_discrepancies_provider_game",
+        "ix_ncaa_sync_discrepancies_unresolved",
+    }
     engine.dispose()
 
     command.downgrade(config, "20261114_04")
     inspector = sa.inspect(sa.create_engine(database_url))
     assert not (NCAA_TABLES & set(inspector.get_table_names()))
     assert legacy_tables == set(inspector.get_table_names())
+
+
+def test_discrepancy_migration_is_additive_and_reversible(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database_url = f"sqlite:///{tmp_path / 'discrepancy-migration.db'}"
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setattr(settings, "database_url", database_url)
+    config = Config(PROJECT_ROOT / "alembic.ini")
+    command.upgrade(config, "20261117_05")
+
+    engine = sa.create_engine(database_url)
+    before_tables = set(sa.inspect(engine).get_table_names())
+    with engine.begin() as connection:
+        connection.execute(
+            sa.text(
+                "INSERT INTO ncaa_data_sync_runs "
+                "(id, idempotency_key, provider, dataset, season_year, status, "
+                "request_count) VALUES "
+                "(1, 'migration-preservation', 'cbbd', 'game_level', 2027, "
+                "'succeeded', 0)"
+            )
+        )
+    engine.dispose()
+
+    command.upgrade(config, "head")
+    engine = sa.create_engine(database_url)
+    after_tables = set(sa.inspect(engine).get_table_names())
+    assert after_tables - before_tables == {"ncaa_sync_discrepancies"}
+    with engine.connect() as connection:
+        assert connection.scalar(
+            sa.text(
+                "SELECT id FROM ncaa_data_sync_runs "
+                "WHERE idempotency_key = 'migration-preservation'"
+            )
+        ) == 1
+    engine.dispose()
+
+    command.downgrade(config, "20261117_05")
+    engine = sa.create_engine(database_url)
+    assert set(sa.inspect(engine).get_table_names()) == before_tables
+    with engine.connect() as connection:
+        assert connection.scalar(
+            sa.text(
+                "SELECT id FROM ncaa_data_sync_runs "
+                "WHERE idempotency_key = 'migration-preservation'"
+            )
+        ) == 1
+    engine.dispose()

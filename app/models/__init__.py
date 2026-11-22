@@ -10,6 +10,7 @@ from app.models.ncaa import (
     NCAAPlayerSeasonStat,
     NCAARosterMembership,
     NCAASeason,
+    NCAASyncDiscrepancy,
     NCAATeam,
     NCAATeamSeason,
 )
@@ -29,6 +30,7 @@ __all__ = [
     "NCAAPlayerSeasonStat",
     "NCAARosterMembership",
     "NCAASeason",
+    "NCAASyncDiscrepancy",
     "NCAATeam",
     "NCAATeamSeason",
     "Player",

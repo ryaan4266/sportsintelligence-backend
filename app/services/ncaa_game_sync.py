@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
@@ -18,6 +20,7 @@ from app.models import (
     NCAAGame,
     NCAAPlayerGameStat,
     NCAASeason,
+    NCAASyncDiscrepancy,
     NCAATeam,
     NCAATeamSeason,
 )
@@ -38,6 +41,7 @@ MILLISECOND = timedelta(milliseconds=1)
 DEFAULT_GAME_RESPONSE_LIMIT = 3_000
 DEFAULT_PLAYER_GAME_RESPONSE_LIMIT = 1_000
 DEFAULT_MINIMUM_WINDOW = timedelta(hours=1)
+MAX_SYNC_DISCREPANCY_EVIDENCE_BYTES = 16_384
 _SENSITIVE_ERROR_PATTERNS = (
     re.compile(
         r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^@/\s]+@"
@@ -150,6 +154,61 @@ class SyncDiscrepancy:
     provider_team_id: str | None = None
     provider_player_id: str | None = None
     details: tuple[tuple[str, str], ...] = ()
+
+
+def sync_discrepancy_fingerprint(
+    discrepancy: SyncDiscrepancy,
+    *,
+    season_year: int | None,
+) -> str:
+    """Return a stable content fingerprint independent of a sync run ID."""
+    payload = _sync_discrepancy_payload(discrepancy, season_year=season_year)
+    return hashlib.sha256(_canonical_json(payload)).hexdigest()
+
+
+def persist_sync_discrepancies(
+    session: Session,
+    sync_run: NCAADataSyncRun,
+    discrepancies: list[SyncDiscrepancy] | tuple[SyncDiscrepancy, ...],
+    *,
+    season_year: int | None,
+) -> int:
+    """Add deterministic, per-run discrepancy rows to the current transaction."""
+    if sync_run.id is None:
+        raise NCAASyncError("sync run must be persisted before discrepancies")
+    existing = set(
+        session.scalars(
+            select(NCAASyncDiscrepancy.fingerprint).where(
+                NCAASyncDiscrepancy.sync_run_id == sync_run.id
+            )
+        )
+    )
+    existing.update(
+        row.fingerprint
+        for row in session.new
+        if isinstance(row, NCAASyncDiscrepancy)
+        and row.sync_run_id == sync_run.id
+    )
+    prepared: list[tuple[str, dict[str, Any]]] = []
+    for discrepancy in discrepancies:
+        payload = _sync_discrepancy_payload(
+            discrepancy,
+            season_year=season_year,
+        )
+        fingerprint = hashlib.sha256(_canonical_json(payload)).hexdigest()
+        if fingerprint in existing:
+            continue
+        prepared.append((fingerprint, payload))
+        existing.add(fingerprint)
+    for fingerprint, payload in prepared:
+        session.add(
+            NCAASyncDiscrepancy(
+                sync_run_id=sync_run.id,
+                fingerprint=fingerprint,
+                **payload,
+            )
+        )
+    return len(prepared)
 
 
 @dataclass(frozen=True)
@@ -501,6 +560,7 @@ class NCAAGameSynchronizationService:
                 ),
                 "response_normalization": "response_normalization_failed",
                 "database_reconciliation": "database_reconciliation_failed",
+                "discrepancy_persistence": "discrepancy_persistence_failed",
                 "dry_run_flush": "dry_run_flush_failed",
                 "transaction_commit": "transaction_commit_failed",
                 "execute_audit_failure_recording": (
@@ -577,6 +637,7 @@ class NCAAGameSynchronizationService:
             return
 
         started_requests = self.client.request_count
+        discrepancy_start = len(discrepancies)
         run = None
         try:
             if not dry_run:
@@ -632,6 +693,13 @@ class NCAAGameSynchronizationService:
                 run,
             )
             if run is not None:
+                state.phase = "discrepancy_persistence"
+                persist_sync_discrepancies(
+                    self.session,
+                    run,
+                    discrepancies[discrepancy_start:],
+                    season_year=season_year,
+                )
                 run.status = "succeeded"
                 run.request_count = self.client.request_count - started_requests
                 run.records_received = len(raw_games) + raw_player_rows
@@ -659,8 +727,23 @@ class NCAAGameSynchronizationService:
                 )
             )
         except _WindowSplitRequired as exc:
+            discrepancies.append(
+                _discrepancy(
+                    window,
+                    code="response_cap_reached",
+                    severity="warning",
+                    dataset="coverage",
+                    message=sanitize_failure_message(exc),
+                    details={"endpoint": exc.endpoint},
+                )
+            )
             cleanup_succeeded = self._record_failed_run(
-                run, started_requests, exc, state
+                run,
+                started_requests,
+                exc,
+                state,
+                season_year=season_year,
+                discrepancies=discrepancies[discrepancy_start:],
             )
             if run is not None and not cleanup_succeeded:
                 state.phase = "execute_audit_failure_recording"
@@ -680,16 +763,6 @@ class NCAAGameSynchronizationService:
                     records_applied=0,
                 )
             )
-            discrepancies.append(
-                _discrepancy(
-                    window,
-                    code="response_cap_reached",
-                    severity="warning",
-                    dataset="coverage",
-                    message=sanitize_failure_message(exc),
-                    details={"endpoint": exc.endpoint},
-                )
-            )
             self._sync_window(
                 season_year,
                 left,
@@ -707,7 +780,14 @@ class NCAAGameSynchronizationService:
                 force=True,
             )
         except Exception as exc:
-            self._record_failed_run(run, started_requests, exc, state)
+            self._record_failed_run(
+                run,
+                started_requests,
+                exc,
+                state,
+                season_year=season_year,
+                discrepancies=discrepancies[discrepancy_start:],
+            )
             raise
 
     def _normalize_game_rows(
@@ -1555,6 +1635,9 @@ class NCAAGameSynchronizationService:
         started_requests: int,
         exc: Exception,
         state: _SyncExecutionState,
+        *,
+        season_year: int,
+        discrepancies: list[SyncDiscrepancy],
     ) -> bool:
         if run is None:
             return True
@@ -1582,6 +1665,12 @@ class NCAAGameSynchronizationService:
             persisted.request_count = self.client.request_count - started_requests
             persisted.error_message = _safe_error_message(exc)
             persisted.completed_at = datetime.now(UTC)
+            persist_sync_discrepancies(
+                self.session,
+                persisted,
+                discrepancies,
+                season_year=season_year,
+            )
             self.session.commit()
         except Exception as audit_exc:
             state.audit_error_type = type(audit_exc).__name__
@@ -1928,6 +2017,72 @@ def _identity_discrepancy(
         provider_team_id=provider_team_id,
         provider_player_id=provider_player_id,
     )
+
+
+def _sync_discrepancy_payload(
+    discrepancy: SyncDiscrepancy,
+    *,
+    season_year: int | None,
+) -> dict[str, Any]:
+    evidence: dict[str, str] = {}
+    for key, value in discrepancy.details:
+        if not key or len(key) > 100:
+            raise NCAASyncError(
+                "sync discrepancy evidence keys must contain 1-100 characters"
+            )
+        if key in evidence:
+            raise NCAASyncError(
+                "sync discrepancy evidence keys must be unique"
+            )
+        safe_pair = sanitize_failure_message(f"{key}={value}")
+        evidence[key] = safe_pair.partition("=")[2]
+    if len(_canonical_json(evidence)) > MAX_SYNC_DISCREPANCY_EVIDENCE_BYTES:
+        raise NCAASyncError(
+            "sync discrepancy evidence exceeds the 16384-byte limit"
+        )
+    window_start = _require_utc_millisecond(
+        discrepancy.window_start,
+        "discrepancy window_start",
+    )
+    window_end = _require_utc_millisecond(
+        discrepancy.window_end,
+        "discrepancy window_end",
+    )
+    if window_start > window_end:
+        raise NCAASyncError(
+            "sync discrepancy window start must not exceed its end"
+        )
+    return {
+        "code": discrepancy.code,
+        "severity": discrepancy.severity,
+        "dataset": discrepancy.dataset,
+        "message": sanitize_failure_message(discrepancy.message),
+        "season_year": season_year,
+        "window_start": window_start,
+        "window_end": window_end,
+        "provider_game_id": discrepancy.provider_game_id,
+        "provider_team_id": discrepancy.provider_team_id,
+        "provider_player_id": discrepancy.provider_player_id,
+        "evidence": evidence,
+    }
+
+
+def _canonical_json(value: object) -> bytes:
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+        default=_canonical_json_default,
+    ).encode("utf-8")
+
+
+def _canonical_json_default(value: object) -> str:
+    if isinstance(value, datetime):
+        return _as_comparable_utc(value).isoformat(
+            timespec="milliseconds"
+        ).replace("+00:00", "Z")
+    raise TypeError(f"{type(value).__name__} is not JSON serializable")
 
 
 def _safe_error_message(exc: Exception) -> str:

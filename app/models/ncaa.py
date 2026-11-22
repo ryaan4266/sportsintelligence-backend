@@ -10,13 +10,16 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    JSON,
     Numeric,
     String,
     Text,
     UniqueConstraint,
     false,
     func,
+    text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -63,6 +66,114 @@ class NCAADataSyncRun(Base):
     )
     completed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+
+    discrepancies: Mapped[list[NCAASyncDiscrepancy]] = relationship(
+        back_populates="sync_run"
+    )
+
+
+class NCAASyncDiscrepancy(Base):
+    __tablename__ = "ncaa_sync_discrepancies"
+    __table_args__ = (
+        UniqueConstraint(
+            "sync_run_id",
+            "fingerprint",
+            name="uq_ncaa_sync_discrepancies_run_fingerprint",
+        ),
+        CheckConstraint(
+            "length(fingerprint) = 64",
+            name="ck_ncaa_sync_discrepancies_fingerprint_length",
+        ),
+        CheckConstraint(
+            "severity IN ('info', 'warning', 'error')",
+            name="ck_ncaa_sync_discrepancies_severity",
+        ),
+        CheckConstraint(
+            "window_start IS NULL AND window_end IS NULL OR "
+            "window_start IS NOT NULL AND window_end IS NOT NULL "
+            "AND window_start <= window_end",
+            name="ck_ncaa_sync_discrepancies_window",
+        ),
+        CheckConstraint(
+            "length(CAST(evidence AS TEXT)) <= 16384",
+            name="ck_ncaa_sync_discrepancies_evidence_size",
+        ),
+        CheckConstraint(
+            "resolution_note IS NULL OR length(resolution_note) <= 2000",
+            name="ck_ncaa_sync_discrepancies_resolution_note_length",
+        ),
+        CheckConstraint(
+            "(resolution_status = 'open' AND resolved_at IS NULL "
+            "AND resolved_by IS NULL AND resolution_note IS NULL) OR "
+            "(resolution_status = 'resolved' AND resolved_at IS NOT NULL "
+            "AND resolved_by IS NOT NULL)",
+            name="ck_ncaa_sync_discrepancies_resolution",
+        ),
+        Index(
+            "ix_ncaa_sync_discrepancies_unresolved",
+            "resolution_status",
+            "severity",
+            "created_at",
+        ),
+        Index(
+            "ix_ncaa_sync_discrepancies_code_created_at",
+            "code",
+            "created_at",
+        ),
+        Index(
+            "ix_ncaa_sync_discrepancies_provider_game",
+            "provider_game_id",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    sync_run_id: Mapped[int] = mapped_column(
+        ForeignKey("ncaa_data_sync_runs.id"), nullable=False
+    )
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    code: Mapped[str] = mapped_column(String(100), nullable=False)
+    severity: Mapped[str] = mapped_column(String(20), nullable=False)
+    dataset: Mapped[str] = mapped_column(String(80), nullable=False)
+    message: Mapped[str] = mapped_column(String(2000), nullable=False)
+    season_year: Mapped[int | None] = mapped_column(nullable=True)
+    window_start: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    window_end: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    provider_game_id: Mapped[str | None] = mapped_column(
+        String(100), nullable=True
+    )
+    provider_team_id: Mapped[str | None] = mapped_column(
+        String(100), nullable=True
+    )
+    provider_player_id: Mapped[str | None] = mapped_column(
+        String(100), nullable=True
+    )
+    evidence: Mapped[dict[str, str]] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'"),
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    resolution_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="open", server_default="open"
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    resolved_by: Mapped[str | None] = mapped_column(
+        String(200), nullable=True
+    )
+    resolution_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    sync_run: Mapped[NCAADataSyncRun] = relationship(
+        back_populates="discrepancies"
     )
 
 

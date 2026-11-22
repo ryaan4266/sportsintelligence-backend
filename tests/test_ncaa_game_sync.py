@@ -14,6 +14,7 @@ from app.models import (
     NCAAGame,
     NCAAPlayerGameStat,
     NCAASeason,
+    NCAASyncDiscrepancy,
     NCAATeam,
     NCAATeamSeason,
 )
@@ -128,6 +129,9 @@ def test_game_sync_retains_non_d1_opponent_and_is_idempotent(
     )
     assert membership is not None and membership.is_division_i is False
     assert "non_division_i_opponent" in first.discrepancy_counts
+    assert db_session.scalar(
+        select(func.count(NCAASyncDiscrepancy.id))
+    ) == 2
     division_i_team = db_session.scalar(
         select(NCAATeam).where(NCAATeam.provider_team_id == "10")
     )
@@ -530,6 +534,11 @@ def test_capped_window_is_split_before_any_data_is_applied(
             NCAADataSyncRun.status == "failed"
         )
     ) >= 1
+    assert db_session.scalar(
+        select(func.count(NCAASyncDiscrepancy.id)).where(
+            NCAASyncDiscrepancy.code == "response_cap_reached"
+        )
+    ) >= 1
 
 
 def test_player_box_cap_uses_distinct_game_ids_and_splits_window(
@@ -612,6 +621,9 @@ def test_dry_run_validates_without_persisting_any_ncaa_records(
     assert db_session.scalar(select(func.count(NCAAGame.id))) == 0
     assert db_session.scalar(select(func.count(NCAAPlayerGameStat.id))) == 0
     assert db_session.scalar(select(func.count(NCAADataSyncRun.id))) == 0
+    assert db_session.scalar(
+        select(func.count(NCAASyncDiscrepancy.id))
+    ) == 0
     assert db_session.scalar(select(func.count(NCAATeam.id))) == initial_teams
 
 

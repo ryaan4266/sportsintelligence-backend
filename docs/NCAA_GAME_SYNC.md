@@ -139,40 +139,44 @@ redacted.
 entry contains a stable code and severity, dataset, inclusive window bounds, safe
 message, available provider identifiers, and small deterministic details.
 
-This representation is returned in memory and can now be retained in the local JSON
-report described above. Only failed executed attempts are durably described by the
-existing database audit table, so broader production execution must not begin until
-the database retention decision below is approved.
+This representation is returned in memory and retained in the local JSON report
+described above. The additive `ncaa_sync_discrepancies` table is also available for
+future authorized execute runs. Dry runs still persist neither audit nor discrepancy
+rows and continue to rely on immutable local reports.
 
-## Proposed future schema — not implemented
+## Persistent discrepancy schema
 
-Create a separate additive table named `ncaa_sync_discrepancies`:
+Migration `20261122_06` adds `ncaa_sync_discrepancies` without modifying existing
+NCAA, NBA, authentication, or scoring data:
 
-| Column | Suggested type | Purpose |
+| Column | Type | Purpose |
 |---|---|---|
 | `id` | integer primary key | Internal identity |
 | `sync_run_id` | FK, non-null | Owning `ncaa_data_sync_runs` attempt |
+| `fingerprint` | varchar(64), non-null | Deterministic SHA-256 content identity |
 | `severity` | varchar, non-null | `info`, `warning`, or `error` |
 | `code` | varchar, non-null | Stable machine-readable code |
 | `dataset` | varchar, non-null | Games, player stats, or coverage |
+| `season_year` | integer, nullable | NCAA ending-year context |
+| `window_start`, `window_end` | timestamptz, nullable | Inclusive UTC window context |
 | `provider_game_id` | varchar, nullable | Provider game context |
 | `provider_team_id` | varchar, nullable | Provider team context |
 | `provider_player_id` | varchar, nullable | Provider player context |
-| `message` | text, non-null | Credential-safe operator explanation |
-| `details` | JSON/JSONB, nullable | Bounded structured evidence |
+| `message` | varchar(2000), non-null | Credential-safe operator explanation |
+| `evidence` | JSONB, non-null | Credential-safe evidence, bounded to 16 KiB |
 | `created_at` | timestamptz, non-null | Observation time |
-| `resolved_at` | timestamptz, nullable | Explicit reconciliation marker |
+| `resolution_status` | varchar, non-null | `open` or `resolved` |
+| `resolved_at`, `resolved_by`, `resolution_note` | nullable | Explicit operator resolution metadata |
 
-Add a non-null deterministic `fingerprint` column and a unique constraint on
-`(sync_run_id, fingerprint)` so repeated discrepancy creation within one run is
-idempotent. An optional bounded operator note or `resolved_by` field can accompany
-`resolved_at`. Dry runs should continue to write no database audit or discrepancy
-rows; their durable record is the immutable local JSON report.
-
-Recommended indexes are `(sync_run_id, severity)`, `(code, created_at)`, unresolved
-rows, and provider game/player identifiers. The migration must be reviewed separately
-and must remain additive to all NCAA, NBA, and authentication tables. Phase 5C.4B does
-not create or apply this migration.
+The unique `(sync_run_id, fingerprint)` constraint makes repeated creation within one
+run idempotent. Fingerprints cover the complete normalized discrepancy content but not
+the run ID, allowing operators to recognize equivalent findings across runs. Execute
+windows insert discrepancy rows inside the existing window transaction. Failed execute
+windows retain available discrepancies with the failed audit update when that update
+succeeds. Rollback removes both domain and discrepancy changes together. The unresolved,
+code/date, and provider-game indexes support operator review without changing ingestion
+or resolution semantics. This migration must be applied separately before any execute
+run; Phase 5C.4D does not apply it or authorize ingestion.
 
 ## Remaining live-access gates
 
@@ -184,6 +188,6 @@ Before any live request or real backfill:
 3. Verify source-ID nullability, integral count values, non-Division-I behavior,
    two-team box coverage, and date-boundary behavior from those samples.
 4. Review all dry-run discrepancies.
-5. Approve durable discrepancy storage or explicitly accept an operator-captured
-   report for the bounded trial.
+5. Review and separately apply the additive discrepancy migration before an execute
+   run that requires persistent findings.
 6. Separately authorize PostgreSQL writes for a named date window.
