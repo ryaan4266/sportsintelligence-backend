@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 from uuid import uuid4
@@ -36,6 +37,22 @@ GAME_LEVEL_DATASET = "game_level"
 MILLISECOND = timedelta(milliseconds=1)
 DEFAULT_GAME_RESPONSE_LIMIT = 3_000
 DEFAULT_PLAYER_GAME_RESPONSE_LIMIT = 1_000
+DEFAULT_MINIMUM_WINDOW = timedelta(hours=1)
+_SENSITIVE_ERROR_PATTERNS = (
+    re.compile(
+        r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^@/\s]+@"
+    ),
+    re.compile(
+        r"(?im)(\bauthorization\b[\"']?\s*[:=]\s*)[^\r\n]+"
+    ),
+    re.compile(r"(?i)(bearer\s+)[^\s,;]+"),
+    re.compile(
+        r"(?i)(\b(?:[a-z0-9]+[_-])*(?:api[_-]?key|access[_-]?token|token|"
+        r"password|passwd|pwd|client[_-]?secret|secret(?:[_-]access[_-]key)?|"
+        r"credential)(?:[_-][a-z0-9]+)*\b[\"']?\s*[:=]\s*)"
+        r"[^\r\n,;}&]+"
+    ),
+)
 
 
 class GameLevelProviderClient(Protocol):
@@ -160,6 +177,84 @@ class GameLevelSyncSummary:
         return dict(Counter(row.code for row in self.discrepancies))
 
 
+@dataclass(frozen=True)
+class SyncWindowActivity:
+    window_start: datetime
+    window_end: datetime
+    outcome: Literal["skipped", "split", "flushed", "committed"]
+    transaction_state: Literal[
+        "not_started", "audit_retained", "flushed", "committed"
+    ]
+    records_applied: int
+
+
+@dataclass(frozen=True)
+class SyncFailureContext:
+    code: str
+    phase: str
+    original_exception_type: str
+    original_message: str
+    failed_window_start: datetime | None
+    failed_window_end: datetime | None
+    reconciliation_began: bool
+    failed_window_reconciliation_began: bool
+    rollback_outcome: Literal["not_attempted", "succeeded", "failed"]
+    rollback_error_type: str | None
+    rollback_error_message: str | None
+    execute_audit_may_be_retained: bool
+    execute_audit_outcome: Literal[
+        "not_applicable",
+        "failed_recorded",
+        "running_may_be_retained",
+        "commit_state_unknown",
+    ]
+    audit_error_type: str | None
+    audit_error_message: str | None
+    domain_commit_state: Literal[
+        "none_committed", "earlier_windows_committed", "unknown"
+    ]
+    completed_windows: tuple[SyncWindowActivity, ...]
+
+
+class GameLevelSyncFailure(NCAASyncError):
+    """Synchronization failure with bounded evidence for durable reporting."""
+
+    def __init__(
+        self,
+        context: SyncFailureContext,
+        partial_summary: GameLevelSyncSummary,
+    ) -> None:
+        self.context = context
+        self.partial_summary = partial_summary
+        super().__init__(
+            f"{context.code} during {context.phase}: "
+            f"{context.original_exception_type}: {context.original_message}"
+        )
+
+
+@dataclass
+class _SyncExecutionState:
+    current_window: UTCDateWindow | None = None
+    phase: str = "initialization"
+    reconciliation_began: bool = False
+    current_window_reconciliation_began: bool = False
+    rollback_outcome: Literal[
+        "not_attempted", "succeeded", "failed"
+    ] = "not_attempted"
+    rollback_error_type: str | None = None
+    rollback_error_message: str | None = None
+    execute_audit_may_be_retained: bool = False
+    execute_audit_outcome: Literal[
+        "not_applicable",
+        "failed_recorded",
+        "running_may_be_retained",
+        "commit_state_unknown",
+    ] = "not_applicable"
+    audit_error_type: str | None = None
+    audit_error_message: str | None = None
+    completed_windows: list[SyncWindowActivity] = field(default_factory=list)
+
+
 @dataclass
 class _Counts:
     applied_windows: int = 0
@@ -185,13 +280,51 @@ class _Counts:
         )
 
 
+@dataclass(frozen=True)
+class CappedResponseWindow:
+    endpoint: str
+    records_received: int
+    children: tuple[UTCDateWindow, UTCDateWindow]
+
+
+def split_capped_response_window(
+    window: UTCDateWindow,
+    games: list[dict[str, Any]],
+    player_boxes: list[dict[str, Any]],
+    *,
+    game_response_limit: int = DEFAULT_GAME_RESPONSE_LIMIT,
+    player_game_response_limit: int = DEFAULT_PLAYER_GAME_RESPONSE_LIMIT,
+    minimum_window: timedelta = DEFAULT_MINIMUM_WINDOW,
+) -> CappedResponseWindow | None:
+    """Return the deterministic child windows required by a capped response."""
+    if game_response_limit < 1 or player_game_response_limit < 1:
+        raise ValueError("provider response limits must be positive")
+    if minimum_window < MILLISECOND:
+        raise ValueError("minimum_window must be at least one millisecond")
+    if len(games) >= game_response_limit:
+        endpoint = "/games"
+        records_received = len(games)
+    else:
+        distinct_box_games = _distinct_provider_ids(player_boxes, "gameId")
+        if len(distinct_box_games) < player_game_response_limit:
+            return None
+        endpoint = "/games/players"
+        records_received = len(distinct_box_games)
+    return CappedResponseWindow(
+        endpoint=endpoint,
+        records_received=records_received,
+        children=window.split(minimum_window),
+    )
+
+
 class _WindowSplitRequired(NCAASyncError):
-    def __init__(self, endpoint: str, records_received: int) -> None:
-        self.endpoint = endpoint
-        self.records_received = records_received
+    def __init__(self, capped: CappedResponseWindow) -> None:
+        self.endpoint = capped.endpoint
+        self.records_received = capped.records_received
+        self.children = capped.children
         super().__init__(
-            f"{endpoint} response reached its documented cap "
-            f"({records_received}); split the UTC window"
+            f"{capped.endpoint} response reached its documented cap "
+            f"({capped.records_received}); split the UTC window"
         )
 
 
@@ -206,7 +339,7 @@ class NCAAGameSynchronizationService:
         min_refresh_minutes: int | None = None,
         game_response_limit: int = DEFAULT_GAME_RESPONSE_LIMIT,
         player_game_response_limit: int = DEFAULT_PLAYER_GAME_RESPONSE_LIMIT,
-        minimum_window: timedelta = timedelta(hours=1),
+        minimum_window: timedelta = DEFAULT_MINIMUM_WINDOW,
     ) -> None:
         self.session = session
         self.client = client
@@ -244,6 +377,8 @@ class NCAAGameSynchronizationService:
         counts = _Counts()
         discrepancies: list[SyncDiscrepancy] = []
         started_requests = self.client.request_count
+        state = _SyncExecutionState()
+        self._execution_state = state
         try:
             for window in windows:
                 self._sync_window(
@@ -254,28 +389,165 @@ class NCAAGameSynchronizationService:
                     dry_run=dry_run,
                     force=force,
                 )
-            return GameLevelSyncSummary(
-                season=season,
-                dry_run=dry_run,
-                provider_requests=self.client.request_count - started_requests,
-                requested_windows=len(windows),
-                applied_windows=counts.applied_windows,
-                skipped_windows=counts.skipped_windows,
-                split_windows=counts.split_windows,
-                games_received=counts.games_received,
-                player_rows_received=counts.player_rows_received,
-                games_created=counts.games_created,
-                games_updated=counts.games_updated,
-                games_unchanged=counts.games_unchanged,
-                player_rows_created=counts.player_rows_created,
-                player_rows_updated=counts.player_rows_updated,
-                player_rows_unchanged=counts.player_rows_unchanged,
-                supporting_records_created=counts.supporting_records_created,
-                discrepancies=tuple(discrepancies),
+            summary = self._build_summary(
+                season,
+                dry_run,
+                started_requests,
+                len(windows),
+                counts,
+                discrepancies,
             )
-        finally:
             if dry_run:
-                self.session.rollback()
+                state.phase = "dry_run_rollback"
+                try:
+                    self.session.rollback()
+                except Exception as exc:
+                    state.rollback_outcome = "failed"
+                    state.rollback_error_type = type(exc).__name__
+                    state.rollback_error_message = _bounded_exception_message(exc)
+                    raise self._build_failure(
+                        exc,
+                        summary,
+                        dry_run=dry_run,
+                        state=state,
+                    ) from exc
+                state.rollback_outcome = "succeeded"
+            return summary
+        except GameLevelSyncFailure:
+            raise
+        except Exception as exc:
+            if state.rollback_outcome == "not_attempted":
+                try:
+                    self.session.rollback()
+                except Exception as rollback_exc:
+                    state.rollback_outcome = "failed"
+                    state.rollback_error_type = type(rollback_exc).__name__
+                    state.rollback_error_message = _bounded_exception_message(
+                        rollback_exc
+                    )
+                else:
+                    state.rollback_outcome = "succeeded"
+            summary = self._build_summary(
+                season,
+                dry_run,
+                started_requests,
+                len(windows),
+                counts,
+                discrepancies,
+            )
+            raise self._build_failure(
+                exc,
+                summary,
+                dry_run=dry_run,
+                state=state,
+            ) from exc
+
+    def _build_summary(
+        self,
+        season: int,
+        dry_run: bool,
+        started_requests: int,
+        requested_windows: int,
+        counts: _Counts,
+        discrepancies: list[SyncDiscrepancy],
+    ) -> GameLevelSyncSummary:
+        return GameLevelSyncSummary(
+            season=season,
+            dry_run=dry_run,
+            provider_requests=self.client.request_count - started_requests,
+            requested_windows=requested_windows,
+            applied_windows=counts.applied_windows,
+            skipped_windows=counts.skipped_windows,
+            split_windows=counts.split_windows,
+            games_received=counts.games_received,
+            player_rows_received=counts.player_rows_received,
+            games_created=counts.games_created,
+            games_updated=counts.games_updated,
+            games_unchanged=counts.games_unchanged,
+            player_rows_created=counts.player_rows_created,
+            player_rows_updated=counts.player_rows_updated,
+            player_rows_unchanged=counts.player_rows_unchanged,
+            supporting_records_created=counts.supporting_records_created,
+            discrepancies=tuple(discrepancies),
+        )
+
+    def _build_failure(
+        self,
+        exc: Exception,
+        summary: GameLevelSyncSummary,
+        *,
+        dry_run: bool,
+        state: _SyncExecutionState,
+    ) -> GameLevelSyncFailure:
+        phase = getattr(exc, "sync_failure_phase", state.phase)
+        client_code = None
+        if phase == "runtime_response_verification":
+            phase = getattr(self.client, "sync_failure_phase", phase)
+            client_code = getattr(self.client, "sync_failure_code", None)
+        code = getattr(
+            exc,
+            "sync_failure_code",
+            client_code or {
+                "audit_freshness_check": "audit_freshness_check_failed",
+                "execute_audit_start": "execute_audit_start_failed",
+                "runtime_response_verification": (
+                    "runtime_response_verification_failed"
+                ),
+                "runtime_artifact_verification": (
+                    "runtime_artifact_verification_failed"
+                ),
+                "recursive_window_synchronization": (
+                    "recursive_window_synchronization_failed"
+                ),
+                "response_normalization": "response_normalization_failed",
+                "database_reconciliation": "database_reconciliation_failed",
+                "dry_run_flush": "dry_run_flush_failed",
+                "transaction_commit": "transaction_commit_failed",
+                "execute_audit_failure_recording": (
+                    "execute_audit_failure_recording_failed"
+                ),
+                "dry_run_rollback": "dry_run_rollback_failed",
+            }.get(phase, "synchronization_failed"),
+        )
+        committed = any(
+            activity.outcome == "committed"
+            for activity in state.completed_windows
+        )
+        if state.rollback_outcome == "failed" or phase == "transaction_commit":
+            domain_commit_state = "unknown"
+        elif dry_run:
+            domain_commit_state = "none_committed"
+        elif committed:
+            domain_commit_state = "earlier_windows_committed"
+        else:
+            domain_commit_state = "none_committed"
+        window = state.current_window
+        return GameLevelSyncFailure(
+            SyncFailureContext(
+                code=str(code),
+                phase=str(phase),
+                original_exception_type=type(exc).__name__,
+                original_message=_bounded_exception_message(exc),
+                failed_window_start=window.start if window else None,
+                failed_window_end=window.end if window else None,
+                reconciliation_began=state.reconciliation_began,
+                failed_window_reconciliation_began=(
+                    state.current_window_reconciliation_began
+                ),
+                rollback_outcome=state.rollback_outcome,
+                rollback_error_type=state.rollback_error_type,
+                rollback_error_message=state.rollback_error_message,
+                execute_audit_may_be_retained=(
+                    state.execute_audit_may_be_retained
+                ),
+                execute_audit_outcome=state.execute_audit_outcome,
+                audit_error_type=state.audit_error_type,
+                audit_error_message=state.audit_error_message,
+                domain_commit_state=domain_commit_state,
+                completed_windows=tuple(state.completed_windows),
+            ),
+            summary,
+        )
 
     def _sync_window(
         self,
@@ -287,32 +559,56 @@ class NCAAGameSynchronizationService:
         dry_run: bool,
         force: bool,
     ) -> None:
+        state = self._execution_state
+        state.current_window = window
+        state.current_window_reconciliation_began = False
+        state.phase = "audit_freshness_check"
         if not force and self._is_fresh(season_year, window):
             counts.skipped_windows += 1
+            state.completed_windows.append(
+                SyncWindowActivity(
+                    window_start=window.start,
+                    window_end=window.end,
+                    outcome="skipped",
+                    transaction_state="not_started",
+                    records_applied=0,
+                )
+            )
             return
 
         started_requests = self.client.request_count
-        run = None if dry_run else self._start_run(season_year, window)
+        run = None
         try:
+            if not dry_run:
+                state.phase = "execute_audit_start"
+                state.execute_audit_may_be_retained = True
+                state.execute_audit_outcome = "commit_state_unknown"
+                run = self._start_run(season_year, window)
+                state.execute_audit_outcome = "running_may_be_retained"
+            state.phase = "runtime_response_verification"
             raw_games = self.client.get_games(
                 season_year,
                 start_date=window.start,
                 end_date=window.end,
             )
-            if len(raw_games) >= self.game_response_limit:
-                raise _WindowSplitRequired("/games", len(raw_games))
-
             raw_boxes = self.client.get_game_player_stats(
                 season_year,
                 start_date=window.start,
                 end_date=window.end,
             )
-            distinct_box_games = _distinct_provider_ids(raw_boxes, "gameId")
-            if len(distinct_box_games) >= self.player_game_response_limit:
-                raise _WindowSplitRequired(
-                    "/games/players", len(distinct_box_games)
-                )
+            capped = split_capped_response_window(
+                window,
+                raw_games,
+                raw_boxes,
+                game_response_limit=self.game_response_limit,
+                player_game_response_limit=self.player_game_response_limit,
+                minimum_window=self.minimum_window,
+            )
+            if capped is not None:
+                state.phase = "recursive_window_synchronization"
+                raise _WindowSplitRequired(capped)
 
+            state.phase = "response_normalization"
             games = self._normalize_game_rows(
                 raw_games, season_year, window, discrepancies
             )
@@ -323,6 +619,9 @@ class NCAAGameSynchronizationService:
             raw_player_rows = _raw_player_count(raw_boxes)
             counts.player_rows_received += raw_player_rows
             applied_before = counts.records_applied
+            state.phase = "database_reconciliation"
+            state.reconciliation_began = True
+            state.current_window_reconciliation_began = True
             self._apply_window(
                 season_year,
                 window,
@@ -332,27 +631,62 @@ class NCAAGameSynchronizationService:
                 discrepancies,
                 run,
             )
-            counts.applied_windows += 1
             if run is not None:
                 run.status = "succeeded"
                 run.request_count = self.client.request_count - started_requests
                 run.records_received = len(raw_games) + raw_player_rows
                 run.records_applied = counts.records_applied - applied_before
                 run.completed_at = datetime.now(UTC)
+                state.phase = "transaction_commit"
                 self.session.commit()
+                state.execute_audit_may_be_retained = False
+                state.execute_audit_outcome = "not_applicable"
+                outcome = "committed"
+                transaction_state = "committed"
             else:
+                state.phase = "dry_run_flush"
                 self.session.flush()
+                outcome = "flushed"
+                transaction_state = "flushed"
+            counts.applied_windows += 1
+            state.completed_windows.append(
+                SyncWindowActivity(
+                    window_start=window.start,
+                    window_end=window.end,
+                    outcome=outcome,
+                    transaction_state=transaction_state,
+                    records_applied=counts.records_applied - applied_before,
+                )
+            )
         except _WindowSplitRequired as exc:
-            self._record_failed_run(run, started_requests, exc)
-            left, right = window.split(self.minimum_window)
+            cleanup_succeeded = self._record_failed_run(
+                run, started_requests, exc, state
+            )
+            if run is not None and not cleanup_succeeded:
+                state.phase = "execute_audit_failure_recording"
+                raise NCAASyncError(
+                    "could not persist the failed split-window audit"
+                ) from exc
+            left, right = exc.children
             counts.split_windows += 1
+            state.completed_windows.append(
+                SyncWindowActivity(
+                    window_start=window.start,
+                    window_end=window.end,
+                    outcome="split",
+                    transaction_state=(
+                        "audit_retained" if run is not None else "not_started"
+                    ),
+                    records_applied=0,
+                )
+            )
             discrepancies.append(
                 _discrepancy(
                     window,
                     code="response_cap_reached",
                     severity="warning",
                     dataset="coverage",
-                    message=str(exc),
+                    message=sanitize_failure_message(exc),
                     details={"endpoint": exc.endpoint},
                 )
             )
@@ -373,7 +707,7 @@ class NCAAGameSynchronizationService:
                 force=True,
             )
         except Exception as exc:
-            self._record_failed_run(run, started_requests, exc)
+            self._record_failed_run(run, started_requests, exc, state)
             raise
 
     def _normalize_game_rows(
@@ -396,7 +730,7 @@ class NCAAGameSynchronizationService:
                         code="invalid_game_record",
                         severity="error",
                         dataset="games",
-                        message=str(exc),
+                        message=sanitize_failure_message(exc),
                         provider_game_id=_safe_identifier(row.get("id")),
                     )
                 )
@@ -430,7 +764,7 @@ class NCAAGameSynchronizationService:
                         code="invalid_player_box",
                         severity="error",
                         dataset="player_game_stats",
-                        message=str(exc),
+                        message=sanitize_failure_message(exc),
                         provider_game_id=_safe_identifier(row.get("gameId")),
                         provider_team_id=_safe_identifier(row.get("teamId")),
                     )
@@ -451,7 +785,7 @@ class NCAAGameSynchronizationService:
                             code="invalid_player_record",
                             severity="error",
                             dataset="player_game_stats",
-                            message=str(exc),
+                            message=sanitize_failure_message(exc),
                             provider_game_id=box.game_provider_id,
                             provider_team_id=box.team_provider_id,
                             provider_player_id=_safe_identifier(
@@ -1220,18 +1554,50 @@ class NCAAGameSynchronizationService:
         run: NCAADataSyncRun | None,
         started_requests: int,
         exc: Exception,
-    ) -> None:
+        state: _SyncExecutionState,
+    ) -> bool:
         if run is None:
-            return
-        self.session.rollback()
-        persisted = self.session.get(NCAADataSyncRun, run.id)
-        if persisted is None:
-            return
-        persisted.status = "failed"
-        persisted.request_count = self.client.request_count - started_requests
-        persisted.error_message = _safe_error_message(exc)
-        persisted.completed_at = datetime.now(UTC)
-        self.session.commit()
+            return True
+        state.execute_audit_may_be_retained = True
+        state.execute_audit_outcome = "running_may_be_retained"
+        try:
+            self.session.rollback()
+        except Exception as rollback_exc:
+            state.rollback_outcome = "failed"
+            state.rollback_error_type = type(rollback_exc).__name__
+            state.rollback_error_message = _bounded_exception_message(rollback_exc)
+            state.audit_error_type = type(rollback_exc).__name__
+            state.audit_error_message = _bounded_exception_message(rollback_exc)
+            return False
+        state.rollback_outcome = "succeeded"
+        try:
+            persisted = self.session.get(NCAADataSyncRun, run.id)
+            if persisted is None:
+                state.audit_error_type = "MissingAuditRecord"
+                state.audit_error_message = (
+                    "the committed running audit could not be reloaded"
+                )
+                return False
+            persisted.status = "failed"
+            persisted.request_count = self.client.request_count - started_requests
+            persisted.error_message = _safe_error_message(exc)
+            persisted.completed_at = datetime.now(UTC)
+            self.session.commit()
+        except Exception as audit_exc:
+            state.audit_error_type = type(audit_exc).__name__
+            state.audit_error_message = _bounded_exception_message(audit_exc)
+            try:
+                self.session.rollback()
+            except Exception as rollback_exc:
+                state.rollback_outcome = "failed"
+                state.rollback_error_type = type(rollback_exc).__name__
+                state.rollback_error_message = _bounded_exception_message(
+                    rollback_exc
+                )
+                state.execute_audit_outcome = "commit_state_unknown"
+            return False
+        state.execute_audit_outcome = "failed_recorded"
+        return True
 
     def _is_fresh(self, season: int, window: UTCDateWindow) -> bool:
         if self.min_refresh_minutes == 0:
@@ -1565,4 +1931,29 @@ def _identity_discrepancy(
 
 
 def _safe_error_message(exc: Exception) -> str:
-    return f"{type(exc).__name__}: {exc}"[:2000]
+    return f"{type(exc).__name__}: {_bounded_exception_message(exc)}"[:2000]
+
+
+def _bounded_exception_message(exc: Exception) -> str:
+    return sanitize_failure_message(exc)
+
+
+def sanitize_failure_message(error: object) -> str:
+    """Return a bounded, credential-safe diagnostic or fail closed."""
+    try:
+        message = str(error).strip() or "exception contained no message"
+        replacements = (
+            r"\1[REDACTED]@",
+            r"\1[REDACTED]",
+            r"\1[REDACTED]",
+            r"\1[REDACTED]",
+        )
+        for pattern, replacement in zip(
+            _SENSITIVE_ERROR_PATTERNS,
+            replacements,
+            strict=True,
+        ):
+            message = pattern.sub(replacement, message)
+        return message[:2000]
+    except Exception:
+        return "[REDACTED: error message unavailable]"

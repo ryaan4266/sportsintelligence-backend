@@ -48,15 +48,101 @@ requests and remain bounded by the client ceiling and quota reserve.
 The command exits with status 3 when valid data was processed but error-level records
 were quarantined. Review the structured summary before authorizing another window.
 
+## Auditable response capture and replay
+
+Live responses can be captured once and replayed without spending additional provider
+calls:
+
+```bash
+python -m scripts.sync_ncaa_games \
+  --season 2027 \
+  --start-date 2026-11-17 \
+  --end-date 2026-11-17 \
+  --window-days 1 \
+  --dry-run \
+  --force \
+  --max-requests 3 \
+  --capture-dir var/ncaa-response-captures/2027-11-17 \
+  --report-file var/ncaa-sync-reports/2027-11-17-capture.json
+```
+
+Each successful `/games` or `/games/players` response is written as a new,
+gzip-compressed JSON bundle. A bundle records its endpoint, season, exact inclusive
+UTC window, retrieval timestamp, response counts, format version, code version,
+payload SHA-256, and complete-bundle SHA-256. Bundle filenames are derived only from
+validated metadata. Files use owner-read-only permissions and are created atomically;
+an existing filename is never replaced. Credentials and HTTP headers are never
+stored. The recommended `var/` location and the documented capture/report directory
+names are excluded from Git.
+
+Replay uses the exact same synchronization and transaction code while replacing the
+provider client with a bundle-only reader:
+
+```bash
+python -m scripts.sync_ncaa_games \
+  --season 2027 \
+  --start-date 2026-11-17 \
+  --end-date 2026-11-17 \
+  --window-days 1 \
+  --dry-run \
+  --replay-dir var/ncaa-response-captures/2027-11-17 \
+  --report-file var/ncaa-sync-reports/2027-11-17-replay.json
+```
+
+`--capture-dir` and `--replay-dir` are mutually exclusive. Replay rejects quota and
+HTTP request options, never constructs the HTTP provider client, and never falls back
+to live access. Before opening a database session, replay verifies both required
+endpoint bundles for every requested window regardless of sync-audit freshness. It
+uses the synchronization service's response-cap detector and window splitter to
+recursively discover and verify the complete child-window tree. The resulting manifest
+is frozen for execution. Every runtime load must match its frozen complete reference,
+including checksums, metadata, retrieval time, record counts, and code version; runtime
+replay also rejects any bundle outside the manifest. Missing, replaced, malformed,
+insecurely permissioned, corrupt, or metadata-mismatched parent or child bundles stop
+the run before their payload can reach reconciliation.
+
+A valid execute replay may still skip synchronization when an exact window has a
+recent successful audit; its report records verified artifacts separately from the
+freshness skip. A replay dry run always exercises reconciliation because that is the
+operation explicitly requested, while still rolling back all database changes. Reports
+separately identify artifact verification, reconciliation, synchronization skips, and
+validation failures. A successful replay report cannot omit its expected verified
+manifest references.
+
+Captured responses represent provider state at `retrieved_at`. Replay does not mark
+them fresh, does not refresh current-season data, and prints and records this
+limitation. Operators must approve whether a capture is recent enough for its intended
+use. Historical captures remain useful for deterministic reconciliation even when they
+are no longer suitable as current-provider truth.
+
+Capture and replay require `--report-file`. Reports are canonical, owner-read-only JSON
+files created without overwriting. They contain run metadata, all response checksums,
+summary and validation counts, complete discrepancies, severities, stable codes, and
+available provider/internal identifiers. A new report filename is required for every
+attempt.
+
+Handled failures after preflight also attempt to write this report. Failure reports
+preserve the frozen manifest and all verified runtime observations, identify the
+machine-readable phase and error code, list completed and failed windows, and separate
+attempted, flushed, rolled-back, and committed activity. They record rollback as
+successful only after the database session confirms it; rollback or audit-update
+failures are reported separately without replacing the original exception. Execute
+failures explicitly state when earlier window commits or durable audit rows may remain.
+No failed or incomplete operation is labeled validated. If report persistence itself
+fails, the command retains its nonzero exit and prints both the original failure and
+the secondary report error. Error text is bounded and common credential forms are
+redacted.
+
 ## Structured discrepancy contract
 
 `GameLevelSyncSummary.discrepancies` is the Phase 5C.2 testable representation. Each
 entry contains a stable code and severity, dataset, inclusive window bounds, safe
 message, available provider identifiers, and small deterministic details.
 
-This representation is returned in memory. Only failed attempts are durably described
-by the existing audit table, so a production backfill must not begin until durable
-discrepancy storage is approved.
+This representation is returned in memory and can now be retained in the local JSON
+report described above. Only failed executed attempts are durably described by the
+existing database audit table, so broader production execution must not begin until
+the database retention decision below is approved.
 
 ## Proposed future schema — not implemented
 
@@ -77,9 +163,16 @@ Create a separate additive table named `ncaa_sync_discrepancies`:
 | `created_at` | timestamptz, non-null | Observation time |
 | `resolved_at` | timestamptz, nullable | Explicit reconciliation marker |
 
-Recommended indexes are `(sync_run_id, severity)`, `(code, created_at)`, and provider
-game/player identifiers. The migration must be reviewed separately and must remain
-additive to all NCAA, NBA, and authentication tables.
+Add a non-null deterministic `fingerprint` column and a unique constraint on
+`(sync_run_id, fingerprint)` so repeated discrepancy creation within one run is
+idempotent. An optional bounded operator note or `resolved_by` field can accompany
+`resolved_at`. Dry runs should continue to write no database audit or discrepancy
+rows; their durable record is the immutable local JSON report.
+
+Recommended indexes are `(sync_run_id, severity)`, `(code, created_at)`, unresolved
+rows, and provider game/player identifiers. The migration must be reviewed separately
+and must remain additive to all NCAA, NBA, and authentication tables. Phase 5C.4B does
+not create or apply this migration.
 
 ## Remaining live-access gates
 

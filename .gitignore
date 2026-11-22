@@ -30,6 +30,10 @@ wheels/
 .installed.cfg
 *.egg
 
+# Local NCAA provider response captures and operator reports
+ncaa-response-captures/
+ncaa-sync-reports/
+
 # Tool caches
 .pytest_cache/
 .coverage
