@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import hashlib
 import json
-import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -20,7 +18,6 @@ from app.models import (
     NCAAGame,
     NCAAPlayerGameStat,
     NCAASeason,
-    NCAASyncDiscrepancy,
     NCAATeam,
     NCAATeamSeason,
 )
@@ -32,7 +29,14 @@ from app.services.ncaa_normalization import (
     normalize_games,
     normalize_player_game_stats,
 )
-from app.services.ncaa_sync import NCAASyncError, SUPPORTED_SEASONS
+from app.services.ncaa_discrepancies import (
+    NCAASyncError,
+    SyncDiscrepancy,
+    persist_sync_discrepancies,
+    sanitize_failure_message,
+    sync_discrepancy_fingerprint,
+)
+from app.services.ncaa_sync import SUPPORTED_SEASONS
 
 
 PROVIDER = "cbbd"
@@ -41,22 +45,6 @@ MILLISECOND = timedelta(milliseconds=1)
 DEFAULT_GAME_RESPONSE_LIMIT = 3_000
 DEFAULT_PLAYER_GAME_RESPONSE_LIMIT = 1_000
 DEFAULT_MINIMUM_WINDOW = timedelta(hours=1)
-MAX_SYNC_DISCREPANCY_EVIDENCE_BYTES = 16_384
-_SENSITIVE_ERROR_PATTERNS = (
-    re.compile(
-        r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^@/\s]+@"
-    ),
-    re.compile(
-        r"(?im)(\bauthorization\b[\"']?\s*[:=]\s*)[^\r\n]+"
-    ),
-    re.compile(r"(?i)(bearer\s+)[^\s,;]+"),
-    re.compile(
-        r"(?i)(\b(?:[a-z0-9]+[_-])*(?:api[_-]?key|access[_-]?token|token|"
-        r"password|passwd|pwd|client[_-]?secret|secret(?:[_-]access[_-]key)?|"
-        r"credential)(?:[_-][a-z0-9]+)*\b[\"']?\s*[:=]\s*)"
-        r"[^\r\n,;}&]+"
-    ),
-)
 
 
 class GameLevelProviderClient(Protocol):
@@ -140,75 +128,6 @@ def build_utc_windows(
         windows.append(UTCDateWindow(cursor, window_end))
         cursor = window_end + MILLISECOND
     return tuple(windows)
-
-
-@dataclass(frozen=True)
-class SyncDiscrepancy:
-    code: str
-    severity: Literal["info", "warning", "error"]
-    dataset: Literal["games", "player_game_stats", "coverage"]
-    message: str
-    window_start: datetime
-    window_end: datetime
-    provider_game_id: str | None = None
-    provider_team_id: str | None = None
-    provider_player_id: str | None = None
-    details: tuple[tuple[str, str], ...] = ()
-
-
-def sync_discrepancy_fingerprint(
-    discrepancy: SyncDiscrepancy,
-    *,
-    season_year: int | None,
-) -> str:
-    """Return a stable content fingerprint independent of a sync run ID."""
-    payload = _sync_discrepancy_payload(discrepancy, season_year=season_year)
-    return hashlib.sha256(_canonical_json(payload)).hexdigest()
-
-
-def persist_sync_discrepancies(
-    session: Session,
-    sync_run: NCAADataSyncRun,
-    discrepancies: list[SyncDiscrepancy] | tuple[SyncDiscrepancy, ...],
-    *,
-    season_year: int | None,
-) -> int:
-    """Add deterministic, per-run discrepancy rows to the current transaction."""
-    if sync_run.id is None:
-        raise NCAASyncError("sync run must be persisted before discrepancies")
-    existing = set(
-        session.scalars(
-            select(NCAASyncDiscrepancy.fingerprint).where(
-                NCAASyncDiscrepancy.sync_run_id == sync_run.id
-            )
-        )
-    )
-    existing.update(
-        row.fingerprint
-        for row in session.new
-        if isinstance(row, NCAASyncDiscrepancy)
-        and row.sync_run_id == sync_run.id
-    )
-    prepared: list[tuple[str, dict[str, Any]]] = []
-    for discrepancy in discrepancies:
-        payload = _sync_discrepancy_payload(
-            discrepancy,
-            season_year=season_year,
-        )
-        fingerprint = hashlib.sha256(_canonical_json(payload)).hexdigest()
-        if fingerprint in existing:
-            continue
-        prepared.append((fingerprint, payload))
-        existing.add(fingerprint)
-    for fingerprint, payload in prepared:
-        session.add(
-            NCAASyncDiscrepancy(
-                sync_run_id=sync_run.id,
-                fingerprint=fingerprint,
-                **payload,
-            )
-        )
-    return len(prepared)
 
 
 @dataclass(frozen=True)
@@ -337,6 +256,12 @@ class _Counts:
             + self.player_rows_created
             + self.player_rows_updated
         )
+
+
+@dataclass(frozen=True)
+class _DeduplicatedPlayers:
+    players: tuple[NormalizedPlayerGameStat, ...]
+    conflicting_players: tuple[NormalizedPlayerGameStat, ...]
 
 
 @dataclass(frozen=True)
@@ -1199,7 +1124,7 @@ class NCAAGameSynchronizationService:
     ) -> None:
         valid_boxes: dict[
             tuple[str, str],
-            tuple[NCAAGame, NCAATeam, tuple[NormalizedPlayerGameStat, ...]],
+            tuple[NCAAGame, NCAATeam, _DeduplicatedPlayers],
         ] = {}
         for box in boxes:
             game = games.get(box.game_provider_id)
@@ -1321,13 +1246,19 @@ class NCAAGameSynchronizationService:
 
         provider_player_ids = {
             player.athlete.provider_id
-            for _, _, players in valid_boxes.values()
-            for player in players
+            for _, _, deduplicated in valid_boxes.values()
+            for player in (
+                *deduplicated.players,
+                *deduplicated.conflicting_players,
+            )
         }
         source_player_ids = {
             player.athlete.provider_source_id
-            for _, _, players in valid_boxes.values()
-            for player in players
+            for _, _, deduplicated in valid_boxes.values()
+            for player in (
+                *deduplicated.players,
+                *deduplicated.conflicting_players,
+            )
             if player.athlete.provider_source_id is not None
         }
         existing_athlete_ids = {row.athlete_id for row in existing_stats}
@@ -1377,50 +1308,144 @@ class NCAAGameSynchronizationService:
             for row in existing_stats
         }
         incoming_stat_keys: set[tuple[int, int, int]] = set()
+        quarantined_stat_keys: set[tuple[int, int, int]] = set()
         valid_container_keys = {
             (game.id, team.id) for game, team, _ in valid_boxes.values()
         }
 
-        for game, team, players in valid_boxes.values():
-            for player in players:
-                athlete = self._resolve_game_athlete(
-                    player,
-                    identities_by_provider,
-                    identities_by_source,
-                    counts,
-                    discrepancies,
-                    window,
-                    observed_at,
-                    run,
-                    game.provider_game_id,
-                    team.provider_team_id,
-                )
-                if athlete is None:
-                    continue
-                key = (game.id, team.id, athlete.id)
-                incoming_stat_keys.add(key)
-                stat = stats_by_key.get(key)
-                values = _player_stat_values(
-                    player,
-                    observed_at=observed_at,
-                    last_sync_run_id=run.id if run else None,
-                )
-                if stat is None:
-                    stat = NCAAPlayerGameStat(
-                        game_id=game.id,
-                        team_id=team.id,
-                        athlete_id=athlete.id,
-                        **values,
+        canonical_groups: dict[
+            tuple[int, int, str],
+            list[
+                tuple[
+                    NCAAGame,
+                    NCAATeam,
+                    NormalizedPlayerGameStat,
+                    NCAAExternalPlayerIdentity | None,
+                ]
+            ],
+        ] = defaultdict(list)
+        tainted_canonical_keys: set[tuple[int, int, str]] = set()
+        for game, team, deduplicated in valid_boxes.values():
+            player_sets = (
+                (deduplicated.players, False),
+                (deduplicated.conflicting_players, True),
+            )
+            for players, tainted in player_sets:
+                for player in players:
+                    identity, valid = self._preview_game_identity(
+                        player,
+                        identities_by_provider,
+                        identities_by_source,
+                        discrepancies,
+                        window,
+                        game.provider_game_id,
+                        team.provider_team_id,
                     )
-                    self.session.add(stat)
-                    stats_by_key[key] = stat
-                    counts.player_rows_created += 1
+                    if not valid:
+                        if tainted:
+                            athlete_row = player.athlete
+                            implicated = {
+                                candidate.athlete_id: candidate
+                                for candidate in (
+                                    identities_by_provider.get(
+                                        athlete_row.provider_id
+                                    ),
+                                    identities_by_source.get(
+                                        athlete_row.provider_source_id
+                                    )
+                                    if athlete_row.provider_source_id is not None
+                                    else None,
+                                )
+                                if candidate is not None
+                            }
+                            for candidate in implicated.values():
+                                group_key = (
+                                    game.id,
+                                    team.id,
+                                    f"athlete:{candidate.athlete_id:020d}",
+                                )
+                                canonical_groups[group_key].append(
+                                    (game, team, player, candidate)
+                                )
+                                tainted_canonical_keys.add(group_key)
+                        continue
+                    canonical_key = (
+                        f"athlete:{identity.athlete_id:020d}"
+                        if identity is not None
+                        else f"provider:{player.athlete.provider_id}"
+                    )
+                    group_key = (game.id, team.id, canonical_key)
+                    canonical_groups[group_key].append(
+                        (game, team, player, identity)
+                    )
+                    if tainted:
+                        tainted_canonical_keys.add(group_key)
+
+        for canonical_key in sorted(canonical_groups):
+            matches = canonical_groups[canonical_key]
+            game, team = matches[0][:2]
+            tainted = canonical_key in tainted_canonical_keys
+            if tainted or len(matches) > 1:
+                identical = _all_game_stats_semantically_identical(
+                    [match[2] for match in matches]
+                ) and not tainted
+                discrepancies.append(
+                    _game_canonical_collision_discrepancy(
+                        window,
+                        game,
+                        team,
+                        [match[2] for match in matches],
+                        canonical_key[2],
+                        identical=identical,
+                    )
+                )
+                if not identical:
+                    identity = next(
+                        (match[3] for match in matches if match[3] is not None),
+                        None,
+                    )
+                    if identity is not None:
+                        quarantined_stat_keys.add(
+                            (game.id, team.id, identity.athlete_id)
+                        )
+                    continue
+            game, team, player, identity = min(
+                matches,
+                key=lambda match: _game_provider_identity_pair(match[2]),
+            )
+            athlete = self._apply_game_athlete(
+                player,
+                identity,
+                identities_by_provider,
+                identities_by_source,
+                counts,
+                observed_at,
+                run,
+            )
+            key = (game.id, team.id, athlete.id)
+            incoming_stat_keys.add(key)
+            stat = stats_by_key.get(key)
+            values = _player_stat_values(
+                player,
+                observed_at=observed_at,
+                last_sync_run_id=run.id if run else None,
+            )
+            if stat is None:
+                stat = NCAAPlayerGameStat(
+                    game_id=game.id,
+                    team_id=team.id,
+                    athlete_id=athlete.id,
+                    **values,
+                )
+                self.session.add(stat)
+                stats_by_key[key] = stat
+                counts.player_rows_created += 1
+            else:
+                state = _apply_values(stat, values)
+                if state == "updated":
+                    counts.player_rows_updated += 1
                 else:
-                    state = _apply_values(stat, values)
-                    if state == "updated":
-                        counts.player_rows_updated += 1
-                    else:
-                        counts.player_rows_unchanged += 1
+                    counts.player_rows_unchanged += 1
 
         games_by_id = {game.id: game for game in games.values()}
         teams_by_id = {team.id: team for team in teams.values()}
@@ -1474,6 +1499,7 @@ class NCAAGameSynchronizationService:
             if (
                 (existing.game_id, existing.team_id) in valid_container_keys
                 and key not in incoming_stat_keys
+                and key not in quarantined_stat_keys
             ):
                 discrepancies.append(
                     _discrepancy(
@@ -1499,19 +1525,16 @@ class NCAAGameSynchronizationService:
                     )
                 )
 
-    def _resolve_game_athlete(
+    def _preview_game_identity(
         self,
         player: NormalizedPlayerGameStat,
         by_provider: dict[str, NCAAExternalPlayerIdentity],
         by_source: dict[str, NCAAExternalPlayerIdentity],
-        counts: _Counts,
         discrepancies: list[SyncDiscrepancy],
         window: UTCDateWindow,
-        observed_at: datetime,
-        run: NCAADataSyncRun | None,
         provider_game_id: str,
         provider_team_id: str,
-    ) -> NCAAAthlete | None:
+    ) -> tuple[NCAAExternalPlayerIdentity | None, bool]:
         athlete_row = player.athlete
         provider_identity = by_provider.get(athlete_row.provider_id)
         source_identity = (
@@ -1533,7 +1556,7 @@ class NCAAGameSynchronizationService:
                     "provider player ID and source ID resolve to different athletes",
                 )
             )
-            return None
+            return None, False
         identity = provider_identity or source_identity
         if (
             identity is not None
@@ -1548,7 +1571,7 @@ class NCAAGameSynchronizationService:
                     "provider source ID appeared with a different player ID",
                 )
             )
-            return None
+            return None, False
         if (
             identity is not None
             and athlete_row.provider_source_id is not None
@@ -1564,7 +1587,20 @@ class NCAAGameSynchronizationService:
                     "incoming source ID differs from the stored athlete source ID",
                 )
             )
-            return None
+            return None, False
+        return identity, True
+
+    def _apply_game_athlete(
+        self,
+        player: NormalizedPlayerGameStat,
+        identity: NCAAExternalPlayerIdentity | None,
+        by_provider: dict[str, NCAAExternalPlayerIdentity],
+        by_source: dict[str, NCAAExternalPlayerIdentity],
+        counts: _Counts,
+        observed_at: datetime,
+        run: NCAADataSyncRun | None,
+    ) -> NCAAAthlete:
+        athlete_row = player.athlete
         if identity is None:
             athlete = NCAAAthlete(
                 display_name=athlete_row.display_name,
@@ -1862,11 +1898,12 @@ def _deduplicate_players(
     box: NormalizedPlayerGameBox,
     window: UTCDateWindow,
     discrepancies: list[SyncDiscrepancy],
-) -> tuple[NormalizedPlayerGameStat, ...]:
+) -> _DeduplicatedPlayers:
     grouped: dict[str, list[NormalizedPlayerGameStat]] = defaultdict(list)
     for player in box.players:
         grouped[player.athlete.provider_id].append(player)
     result: list[NormalizedPlayerGameStat] = []
+    conflicting: list[NormalizedPlayerGameStat] = []
     for provider_player_id in sorted(grouped):
         matches = grouped[provider_player_id]
         first = matches[0]
@@ -1889,6 +1926,7 @@ def _deduplicate_players(
                 )
             )
         else:
+            conflicting.extend(matches)
             discrepancies.append(
                 _discrepancy(
                     window,
@@ -1905,7 +1943,114 @@ def _deduplicate_players(
                     details={"duplicates": str(len(matches))},
                 )
             )
-    return tuple(result)
+    return _DeduplicatedPlayers(
+        players=tuple(result),
+        conflicting_players=tuple(
+            sorted(
+                conflicting,
+                key=lambda row: (
+                    _game_provider_identity_pair(row),
+                    repr(_game_stat_semantic_values(row)),
+                ),
+            )
+        ),
+    )
+
+
+def _game_provider_identity_pair(
+    row: NormalizedPlayerGameStat,
+) -> tuple[str, str]:
+    return row.athlete.provider_id, row.athlete.provider_source_id or ""
+
+
+def _game_stat_semantic_values(
+    row: NormalizedPlayerGameStat,
+) -> tuple[object, ...]:
+    athlete = row.athlete
+    return (
+        athlete.display_name,
+        athlete.first_name,
+        athlete.last_name,
+        athlete.date_of_birth,
+        athlete.raw_position,
+        row.raw_position,
+        row.starter,
+        row.ejected,
+        row.minutes,
+        row.points,
+        row.rebounds,
+        row.offensive_rebounds,
+        row.defensive_rebounds,
+        row.assists,
+        row.steals,
+        row.blocks,
+        row.turnovers,
+        row.fouls,
+        row.field_goals_made,
+        row.field_goals_attempted,
+        row.two_point_made,
+        row.two_point_attempted,
+        row.three_point_made,
+        row.three_point_attempted,
+        row.free_throws_made,
+        row.free_throws_attempted,
+    )
+
+
+def _all_game_stats_semantically_identical(
+    rows: list[NormalizedPlayerGameStat],
+) -> bool:
+    first = _game_stat_semantic_values(rows[0])
+    return all(_game_stat_semantic_values(row) == first for row in rows[1:])
+
+
+def _game_canonical_collision_discrepancy(
+    window: UTCDateWindow,
+    game: NCAAGame,
+    team: NCAATeam,
+    rows: list[NormalizedPlayerGameStat],
+    canonical_key: str,
+    *,
+    identical: bool,
+) -> SyncDiscrepancy:
+    identifiers = [
+        {
+            "provider_player_id": row.athlete.provider_id,
+            "provider_source_id": row.athlete.provider_source_id,
+        }
+        for row in sorted(rows, key=_game_provider_identity_pair)
+    ]
+    return _discrepancy(
+        window,
+        code=(
+            "canonical_game_stat_collision_deduplicated"
+            if identical
+            else "canonical_game_stat_collision_quarantined"
+        ),
+        severity="warning" if identical else "error",
+        dataset="player_game_stats",
+        message=(
+            "semantically identical game-stat aliases resolved to one "
+            "canonical athlete and were processed once"
+            if identical
+            else "conflicting game-stat aliases resolved to one canonical "
+            "athlete; the target was quarantined"
+        ),
+        provider_game_id=game.provider_game_id,
+        provider_team_id=team.provider_team_id,
+        provider_player_id=identifiers[0]["provider_player_id"],
+        details={
+            "canonical_target": canonical_key,
+            "committed_rows": "1" if identical else "0",
+            "incoming_rows": str(len(rows)),
+            "provider_identifiers": json.dumps(
+                identifiers,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                sort_keys=True,
+            ),
+        },
+    )
 
 
 def _apply_values(
@@ -2019,96 +2164,9 @@ def _identity_discrepancy(
     )
 
 
-def _sync_discrepancy_payload(
-    discrepancy: SyncDiscrepancy,
-    *,
-    season_year: int | None,
-) -> dict[str, Any]:
-    evidence: dict[str, str] = {}
-    for key, value in discrepancy.details:
-        if not key or len(key) > 100:
-            raise NCAASyncError(
-                "sync discrepancy evidence keys must contain 1-100 characters"
-            )
-        if key in evidence:
-            raise NCAASyncError(
-                "sync discrepancy evidence keys must be unique"
-            )
-        safe_pair = sanitize_failure_message(f"{key}={value}")
-        evidence[key] = safe_pair.partition("=")[2]
-    if len(_canonical_json(evidence)) > MAX_SYNC_DISCREPANCY_EVIDENCE_BYTES:
-        raise NCAASyncError(
-            "sync discrepancy evidence exceeds the 16384-byte limit"
-        )
-    window_start = _require_utc_millisecond(
-        discrepancy.window_start,
-        "discrepancy window_start",
-    )
-    window_end = _require_utc_millisecond(
-        discrepancy.window_end,
-        "discrepancy window_end",
-    )
-    if window_start > window_end:
-        raise NCAASyncError(
-            "sync discrepancy window start must not exceed its end"
-        )
-    return {
-        "code": discrepancy.code,
-        "severity": discrepancy.severity,
-        "dataset": discrepancy.dataset,
-        "message": sanitize_failure_message(discrepancy.message),
-        "season_year": season_year,
-        "window_start": window_start,
-        "window_end": window_end,
-        "provider_game_id": discrepancy.provider_game_id,
-        "provider_team_id": discrepancy.provider_team_id,
-        "provider_player_id": discrepancy.provider_player_id,
-        "evidence": evidence,
-    }
-
-
-def _canonical_json(value: object) -> bytes:
-    return json.dumps(
-        value,
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
-        default=_canonical_json_default,
-    ).encode("utf-8")
-
-
-def _canonical_json_default(value: object) -> str:
-    if isinstance(value, datetime):
-        return _as_comparable_utc(value).isoformat(
-            timespec="milliseconds"
-        ).replace("+00:00", "Z")
-    raise TypeError(f"{type(value).__name__} is not JSON serializable")
-
-
 def _safe_error_message(exc: Exception) -> str:
     return f"{type(exc).__name__}: {_bounded_exception_message(exc)}"[:2000]
 
 
 def _bounded_exception_message(exc: Exception) -> str:
     return sanitize_failure_message(exc)
-
-
-def sanitize_failure_message(error: object) -> str:
-    """Return a bounded, credential-safe diagnostic or fail closed."""
-    try:
-        message = str(error).strip() or "exception contained no message"
-        replacements = (
-            r"\1[REDACTED]@",
-            r"\1[REDACTED]",
-            r"\1[REDACTED]",
-            r"\1[REDACTED]",
-        )
-        for pattern, replacement in zip(
-            _SENSITIVE_ERROR_PATTERNS,
-            replacements,
-            strict=True,
-        ):
-            message = pattern.sub(replacement, message)
-        return message[:2000]
-    except Exception:
-        return "[REDACTED: error message unavailable]"

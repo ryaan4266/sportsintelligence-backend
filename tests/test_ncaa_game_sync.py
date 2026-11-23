@@ -389,6 +389,176 @@ def test_identical_duplicate_player_rows_are_deduplicated(
     assert "duplicate_player_deduplicated" in summary.discrepancy_counts
 
 
+def test_canonical_game_stat_collisions_are_order_independent_and_quarantined(
+    db_session: Session,
+) -> None:
+    _seed_directory(db_session)
+    athlete = _seed_dual_alias_athlete(db_session, name="Deion Ware")
+    client = FakeGameClient()
+    aliases = [
+        _aliased_player_payload(700, "deion-700", "Deion Ware", points=20),
+        _aliased_player_payload(701, "deion-701", "Deion Ware", points=20),
+    ]
+    client.boxes[0]["players"] = aliases
+    service = NCAAGameSynchronizationService(
+        db_session, client, min_refresh_minutes=0
+    )
+
+    first = service.sync_range(2027, start=START, end=END, force=True)
+    client.boxes[0]["players"].reverse()
+    second = service.sync_range(2027, start=START, end=END, force=True)
+
+    canonical_stat = db_session.scalar(
+        select(NCAAPlayerGameStat).where(
+            NCAAPlayerGameStat.athlete_id == athlete.id
+        )
+    )
+    assert canonical_stat is not None and canonical_stat.points == 20
+    assert db_session.scalar(select(func.count(NCAAPlayerGameStat.id))) == 2
+    for summary in (first, second):
+        assert summary.player_rows_received == 3
+        assert summary.discrepancy_counts[
+            "canonical_game_stat_collision_deduplicated"
+        ] == 1
+        collision = next(
+            row
+            for row in summary.discrepancies
+            if row.code == "canonical_game_stat_collision_deduplicated"
+        )
+        evidence = dict(collision.details)
+        assert evidence["incoming_rows"] == "2"
+        assert evidence["committed_rows"] == "1"
+        assert "deion-700" in evidence["provider_identifiers"]
+        assert "deion-701" in evidence["provider_identifiers"]
+
+    persisted_identical = db_session.scalars(
+        select(NCAASyncDiscrepancy).where(
+            NCAASyncDiscrepancy.code
+            == "canonical_game_stat_collision_deduplicated"
+        )
+    ).all()
+    assert len(persisted_identical) == 2
+    assert all(
+        "deion-700" in row.evidence["provider_identifiers"]
+        and "deion-701" in row.evidence["provider_identifiers"]
+        for row in persisted_identical
+    )
+
+    conflicting = [
+        _aliased_player_payload(700, "deion-700", "First Mutation", points=31),
+        _aliased_player_payload(701, "deion-701", "Second Mutation", points=32),
+    ]
+    client.boxes[0]["players"] = conflicting
+    persisted_before_dry_run = db_session.scalar(
+        select(func.count(NCAASyncDiscrepancy.id)).where(
+            NCAASyncDiscrepancy.code
+            == "canonical_game_stat_collision_quarantined"
+        )
+    )
+    dry_run = service.sync_range(
+        2027,
+        start=START,
+        end=END,
+        dry_run=True,
+        force=True,
+    )
+    db_session.refresh(canonical_stat)
+    db_session.refresh(athlete)
+    assert canonical_stat.points == 20
+    assert athlete.display_name == "Deion Ware"
+    assert dry_run.discrepancy_counts[
+        "canonical_game_stat_collision_quarantined"
+    ] == 1
+    assert db_session.scalar(
+        select(func.count(NCAASyncDiscrepancy.id)).where(
+            NCAASyncDiscrepancy.code
+            == "canonical_game_stat_collision_quarantined"
+        )
+    ) == persisted_before_dry_run
+
+    execute = service.sync_range(2027, start=START, end=END, force=True)
+    client.boxes[0]["players"].reverse()
+    reversed_execute = service.sync_range(
+        2027, start=START, end=END, force=True
+    )
+    db_session.refresh(canonical_stat)
+    db_session.refresh(athlete)
+    assert canonical_stat.points == 20
+    assert athlete.display_name == "Deion Ware"
+    for summary in (execute, reversed_execute):
+        assert summary.discrepancy_counts[
+            "canonical_game_stat_collision_quarantined"
+        ] == 1
+
+
+def test_conflicting_provider_duplicates_taint_all_canonical_aliases(
+    db_session: Session,
+) -> None:
+    _seed_directory(db_session)
+    athlete = _seed_dual_alias_athlete(db_session, name="Deion Ware")
+    client = FakeGameClient()
+    client.boxes[0]["players"] = [
+        _aliased_player_payload(700, "deion-700", "Deion Ware", points=20)
+    ]
+    service = NCAAGameSynchronizationService(
+        db_session, client, min_refresh_minutes=0
+    )
+    service.sync_range(2027, start=START, end=END, force=True)
+    stored = db_session.scalar(
+        select(NCAAPlayerGameStat).where(
+            NCAAPlayerGameStat.athlete_id == athlete.id
+        )
+    )
+    assert stored is not None and stored.points == 20
+
+    rows = [
+        _aliased_player_payload(700, "deion-700", "Deion Ware", points=31),
+        _aliased_player_payload(700, "deion-700", "Deion Ware", points=32),
+        _aliased_player_payload(701, "deion-701", "Deion Ware", points=40),
+    ]
+    client.boxes[0]["players"] = rows
+    first = service.sync_range(2027, start=START, end=END, force=True)
+    client.boxes[0]["players"] = list(reversed(rows))
+    second = service.sync_range(2027, start=START, end=END, force=True)
+
+    db_session.refresh(stored)
+    assert stored.points == 20
+    assert first.discrepancy_counts == second.discrepancy_counts
+    assert (
+        first.player_rows_created,
+        first.player_rows_updated,
+        first.player_rows_unchanged,
+    ) == (
+        second.player_rows_created,
+        second.player_rows_updated,
+        second.player_rows_unchanged,
+    )
+    for summary in (first, second):
+        assert summary.discrepancy_counts[
+            "conflicting_duplicate_player"
+        ] == 1
+        assert summary.discrepancy_counts[
+            "canonical_game_stat_collision_quarantined"
+        ] == 1
+        assert "historical_player_row_omitted" not in summary.discrepancy_counts
+        collision = next(
+            row
+            for row in summary.discrepancies
+            if row.code == "canonical_game_stat_collision_quarantined"
+        )
+        evidence = dict(collision.details)
+        assert evidence["incoming_rows"] == "3"
+        assert evidence["committed_rows"] == "0"
+        assert '"provider_player_id":"700"' in evidence[
+            "provider_identifiers"
+        ]
+        assert '"provider_player_id":"701"' in evidence[
+            "provider_identifiers"
+        ]
+        assert "deion-700" in evidence["provider_identifiers"]
+        assert "deion-701" in evidence["provider_identifiers"]
+
+
 def test_conflicting_provider_and_source_identities_are_quarantined(
     db_session: Session,
 ) -> None:
@@ -667,6 +837,34 @@ def _seed_external_identity(
     return identity
 
 
+def _seed_dual_alias_athlete(
+    session: Session,
+    *,
+    name: str,
+) -> NCAAAthlete:
+    athlete = NCAAAthlete(display_name=name)
+    session.add(athlete)
+    session.flush()
+    session.add_all(
+        [
+            NCAAExternalPlayerIdentity(
+                athlete_id=athlete.id,
+                provider="cbbd",
+                provider_player_id="700",
+                provider_source_id="deion-700",
+            ),
+            NCAAExternalPlayerIdentity(
+                athlete_id=athlete.id,
+                provider="cbbd",
+                provider_player_id="701",
+                provider_source_id="deion-701",
+            ),
+        ]
+    )
+    session.commit()
+    return athlete
+
+
 def _correct_away_participant(client: FakeGameClient, team_id: int) -> None:
     client.games[0]["awayTeamId"] = team_id
     client.games[0]["awayTeam"] = f"Corrected Opponent {team_id}"
@@ -734,3 +932,16 @@ def _player_payload(athlete_id: int, name: str) -> dict:
         "threePointFieldGoals": {"made": 2, "attempted": 4, "pct": 0.5},
         "freeThrows": {"made": 4, "attempted": 5, "pct": 0.8},
     }
+
+
+def _aliased_player_payload(
+    athlete_id: int,
+    source_id: str,
+    name: str,
+    *,
+    points: int,
+) -> dict:
+    row = _player_payload(athlete_id, name)
+    row["athleteSourceId"] = source_id
+    row["points"] = points
+    return row
