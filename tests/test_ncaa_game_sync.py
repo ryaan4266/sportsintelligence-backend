@@ -661,6 +661,133 @@ def test_incomplete_final_game_boxes_are_reported_without_invented_rows(
     assert db_session.scalar(select(func.count(NCAAPlayerGameStat.id))) == 1
 
 
+def test_populated_final_game_boxes_are_not_quarantined(
+    db_session: Session,
+) -> None:
+    _seed_directory(db_session)
+    client = FakeGameClient()
+
+    summary = NCAAGameSynchronizationService(
+        db_session, client, min_refresh_minutes=0
+    ).sync_range(2027, start=START, end=END, force=True)
+
+    assert "empty_final_game_boxes_quarantined" not in summary.discrepancy_counts
+    assert summary.games_created == 1
+    assert summary.player_rows_created == 2
+    assert db_session.scalar(select(func.count(NCAAGame.id))) == 1
+    assert db_session.scalar(select(func.count(NCAAPlayerGameStat.id))) == 2
+
+
+def test_empty_final_game_boxes_quarantine_only_the_affected_game(
+    db_session: Session,
+) -> None:
+    _seed_directory(db_session)
+    client = FakeGameClient()
+    service = NCAAGameSynchronizationService(
+        db_session, client, min_refresh_minutes=0
+    )
+    service.sync_range(2027, start=START, end=END, force=True)
+    stored_game = db_session.scalar(
+        select(NCAAGame).where(NCAAGame.provider_game_id == "500")
+    )
+    assert stored_game is not None
+    stored_stat_ids = tuple(
+        db_session.scalars(
+            select(NCAAPlayerGameStat.id)
+            .where(NCAAPlayerGameStat.game_id == stored_game.id)
+            .order_by(NCAAPlayerGameStat.id)
+        )
+    )
+
+    client.games[0]["homePoints"] = 999
+    for box in client.boxes:
+        box["players"] = []
+    _append_valid_game(client, 501)
+
+    summary = service.sync_range(2027, start=START, end=END, force=True)
+    quarantine = [
+        row
+        for row in summary.discrepancies
+        if row.code == "empty_final_game_boxes_quarantined"
+    ]
+
+    assert summary.games_created == 1
+    assert summary.games_updated == 0
+    assert summary.player_rows_created == 2
+    assert len(quarantine) == 1
+    assert quarantine[0].severity == "error"
+    assert quarantine[0].dataset == "coverage"
+    assert quarantine[0].provider_game_id == "500"
+    assert dict(quarantine[0].details) == {
+        "committed_game_rows": "0",
+        "committed_player_rows": "0",
+        "empty_team_boxes": "2",
+        "provider_team_ids": '["10","99"]',
+        "quarantined_game": "true",
+    }
+    assert "historical_game_omitted" not in summary.discrepancy_counts
+    assert "historical_player_row_omitted" not in summary.discrepancy_counts
+    assert "unmatched_box_game" not in summary.discrepancy_counts
+
+    db_session.refresh(stored_game)
+    assert stored_game.home_score == 80
+    assert tuple(
+        db_session.scalars(
+            select(NCAAPlayerGameStat.id)
+            .where(NCAAPlayerGameStat.game_id == stored_game.id)
+            .order_by(NCAAPlayerGameStat.id)
+        )
+    ) == stored_stat_ids
+    assert db_session.scalar(select(func.count(NCAAGame.id))) == 2
+    assert db_session.scalar(select(func.count(NCAAPlayerGameStat.id))) == 4
+
+    client.boxes.reverse()
+    repeated = service.sync_range(2027, start=START, end=END, force=True)
+    repeated_quarantine = [
+        row
+        for row in repeated.discrepancies
+        if row.code == "empty_final_game_boxes_quarantined"
+    ]
+    assert repeated_quarantine == quarantine
+    assert repeated.games_unchanged == 1
+    assert db_session.scalar(select(func.count(NCAAGame.id))) == 2
+    assert db_session.scalar(select(func.count(NCAAPlayerGameStat.id))) == 4
+
+
+def test_empty_final_game_box_quarantine_dry_run_rolls_back_unrelated_game(
+    db_session: Session,
+) -> None:
+    _seed_directory(db_session)
+    initial_teams = db_session.scalar(select(func.count(NCAATeam.id)))
+    client = FakeGameClient()
+    for box in client.boxes:
+        box["players"] = []
+    _append_valid_game(client, 501)
+
+    summary = NCAAGameSynchronizationService(
+        db_session, client, min_refresh_minutes=0
+    ).sync_range(
+        2027,
+        start=START,
+        end=END,
+        dry_run=True,
+        force=True,
+    )
+
+    assert summary.games_received == 2
+    assert summary.player_rows_received == 2
+    assert summary.games_created == 1
+    assert summary.player_rows_created == 2
+    assert summary.discrepancy_counts[
+        "empty_final_game_boxes_quarantined"
+    ] == 1
+    assert db_session.scalar(select(func.count(NCAAGame.id))) == 0
+    assert db_session.scalar(select(func.count(NCAAPlayerGameStat.id))) == 0
+    assert db_session.scalar(select(func.count(NCAADataSyncRun.id))) == 0
+    assert db_session.scalar(select(func.count(NCAASyncDiscrepancy.id))) == 0
+    assert db_session.scalar(select(func.count(NCAATeam.id))) == initial_teams
+
+
 def test_capped_window_is_split_before_any_data_is_applied(
     db_session: Session,
 ) -> None:
@@ -872,6 +999,25 @@ def _correct_away_participant(client: FakeGameClient, team_id: int) -> None:
         _box_payload(10, team_id, True),
         _box_payload(team_id, 10, False),
     ]
+
+
+def _append_valid_game(client: FakeGameClient, game_id: int) -> None:
+    start = GAME_TIME + timedelta(hours=1)
+    game = deepcopy(_game_payload())
+    game.update(
+        id=game_id,
+        sourceId=f"game-source-{game_id}",
+        startDate=start.isoformat().replace("+00:00", "Z"),
+    )
+    boxes = [
+        _box_payload(10, 99, True),
+        _box_payload(99, 10, False),
+    ]
+    for box in boxes:
+        box["gameId"] = game_id
+        box["startDate"] = start.isoformat().replace("+00:00", "Z")
+    client.games.append(game)
+    client.boxes.extend(boxes)
 
 
 def _game_payload() -> dict:

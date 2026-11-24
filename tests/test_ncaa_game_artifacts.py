@@ -120,6 +120,78 @@ def test_capture_replay_equivalence_without_network_and_dry_run_rollback(
     assert db_session.scalar(select(func.count(NCAADataSyncRun.id))) == 0
 
 
+def test_replay_report_explicitly_identifies_empty_final_game_quarantine(
+    db_session: Session,
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_directory(db_session)
+    live = FakeProvider()
+    for box in live.boxes:
+        box["players"] = []
+    capture = CapturingGameProviderClient(
+        live,
+        tmp_path / "captures",
+        code_version="test-version",
+        clock=lambda: RETRIEVED_AT,
+    )
+    capture.get_games(2027, start_date=START, end_date=END)
+    capture.get_game_player_stats(2027, start_date=START, end_date=END)
+
+    @contextmanager
+    def isolated_session():
+        yield db_session
+
+    monkeypatch.setattr(sync_cli, "SessionLocal", isolated_session)
+    report_path = tmp_path / "quarantined-report.json"
+
+    result = sync_cli.main(
+        _replay_cli_args(capture.directory, report_path, execute=False)
+    )
+
+    assert result == 3
+    report = json.loads(report_path.read_text())
+    assert report["validation"] == {
+        "outcome": "quarantined_errors",
+        "error_codes": ["empty_final_game_boxes_quarantined"],
+        "has_error_discrepancies": True,
+        "dry_run_rolled_back": True,
+    }
+    quarantines = [
+        row
+        for row in report["discrepancies"]
+        if row["code"] == "empty_final_game_boxes_quarantined"
+    ]
+    assert quarantines == [
+        {
+            "code": "empty_final_game_boxes_quarantined",
+            "dataset": "coverage",
+            "details": {
+                "committed_game_rows": "0",
+                "committed_player_rows": "0",
+                "empty_team_boxes": "2",
+                "provider_team_ids": '["10","99"]',
+                "quarantined_game": "true",
+            },
+            "message": (
+                "final game returned both participant team boxes with no player "
+                "records; the game and its stored statistics were quarantined"
+            ),
+            "provider_game_id": "500",
+            "provider_player_id": None,
+            "provider_team_id": None,
+            "severity": "error",
+            "window_end": "2026-11-17T23:59:59.999Z",
+            "window_start": "2026-11-17T00:00:00.000Z",
+        }
+    ]
+    assert report["counts"]["games_created"] == 0
+    assert report["counts"]["player_rows_created"] == 0
+    assert db_session.scalar(select(func.count(NCAAGame.id))) == 0
+    assert db_session.scalar(select(func.count(NCAAPlayerGameStat.id))) == 0
+    assert db_session.scalar(select(func.count(NCAADataSyncRun.id))) == 0
+
+
 def test_tampered_payload_is_rejected(tmp_path) -> None:
     capture_dir, _live = _capture_fixture(tmp_path)
     path = capture_dir / bundle_filename("/games", 2027, START, END)

@@ -843,6 +843,23 @@ class NCAAGameSynchronizationService:
                 f"Division I directory for {season_year} is empty; "
                 "sync directory first"
             )
+        quarantined_game_ids = _quarantine_empty_final_game_boxes(
+            games,
+            boxes,
+            window,
+            discrepancies,
+        )
+        if quarantined_game_ids:
+            games = tuple(
+                game
+                for game in games
+                if game.provider_id not in quarantined_game_ids
+            )
+            boxes = tuple(
+                box
+                for box in boxes
+                if box.game_provider_id not in quarantined_game_ids
+            )
         division_i_ids = {team.provider_team_id for team in division_i_teams}
         incoming_team_ids = {
             provider_id
@@ -883,7 +900,10 @@ class NCAAGameSynchronizationService:
         ).all()
         incoming_game_ids = {game.provider_id for game in games}
         for existing in existing_window_games:
-            if existing.provider_game_id not in incoming_game_ids:
+            if (
+                existing.provider_game_id not in incoming_game_ids
+                and existing.provider_game_id not in quarantined_game_ids
+            ):
                 discrepancies.append(
                     _discrepancy(
                         window,
@@ -1789,6 +1809,79 @@ def _safe_identifier(value: object) -> str | None:
     if value is None or value == "" or isinstance(value, bool):
         return None
     return str(value)
+
+
+def _quarantine_empty_final_game_boxes(
+    games: tuple[NormalizedGame, ...],
+    boxes: tuple[NormalizedPlayerGameBox, ...],
+    window: UTCDateWindow,
+    discrepancies: list[SyncDiscrepancy],
+) -> set[str]:
+    """Quarantine final games whose complete team-box pair has no players."""
+    boxes_by_game: dict[
+        str, dict[str, NormalizedPlayerGameBox]
+    ] = defaultdict(dict)
+    for box in boxes:
+        boxes_by_game[box.game_provider_id][box.team_provider_id] = box
+
+    quarantined: set[str] = set()
+    for game in sorted(games, key=lambda row: row.provider_id):
+        if game.status != "final":
+            continue
+        expected = {
+            game.home_team_provider_id: (
+                True,
+                game.away_team_provider_id,
+            ),
+            game.away_team_provider_id: (
+                False,
+                game.home_team_provider_id,
+            ),
+        }
+        if len(expected) != 2:
+            continue
+        game_boxes = boxes_by_game.get(game.provider_id, {})
+        if set(game_boxes) != set(expected):
+            continue
+        if any(
+            box.is_home != is_home
+            or box.opponent_provider_id != opponent_id
+            or not _values_equal(box.start_date, game.start_date)
+            or box.season_type != game.season_type
+            for team_id, (is_home, opponent_id) in expected.items()
+            for box in (game_boxes[team_id],)
+        ):
+            continue
+        if any(game_boxes[team_id].players for team_id in expected):
+            continue
+
+        quarantined.add(game.provider_id)
+        discrepancies.append(
+            _discrepancy(
+                window,
+                code="empty_final_game_boxes_quarantined",
+                severity="error",
+                dataset="coverage",
+                message=(
+                    "final game returned both participant team boxes with no "
+                    "player records; the game and its stored statistics were "
+                    "quarantined"
+                ),
+                provider_game_id=game.provider_id,
+                details={
+                    "committed_game_rows": "0",
+                    "committed_player_rows": "0",
+                    "empty_team_boxes": "2",
+                    "provider_team_ids": json.dumps(
+                        sorted(expected),
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    ),
+                    "quarantined_game": "true",
+                },
+            )
+        )
+    return quarantined
 
 
 def _deduplicate_games(
