@@ -1333,6 +1333,62 @@ class NCAAGameSynchronizationService:
             (game.id, team.id) for game, team, _ in valid_boxes.values()
         }
 
+        incoming_identity_rows = sorted(
+            [
+                (game, team, player)
+                for game, team, deduplicated in valid_boxes.values()
+                for player in (
+                    *deduplicated.players,
+                    *deduplicated.conflicting_players,
+                )
+            ],
+            key=lambda row: (
+                row[0].provider_game_id,
+                row[1].provider_team_id,
+                _game_provider_identity_pair(row[2]),
+            ),
+        )
+        sources_by_provider: dict[str, set[str]] = defaultdict(set)
+        providers_by_source: dict[str, set[str]] = defaultdict(set)
+        for _, _, player in incoming_identity_rows:
+            provider_id = player.athlete.provider_id
+            source_id = player.athlete.provider_source_id
+            if source_id is not None:
+                sources_by_provider[provider_id].add(source_id)
+                providers_by_source[source_id].add(provider_id)
+        conflicting_provider_ids = {
+            provider_id
+            for provider_id, source_ids in sources_by_provider.items()
+            if len(source_ids) > 1
+        }
+        conflicting_source_ids = {
+            source_id
+            for source_id, provider_ids in providers_by_source.items()
+            if len(provider_ids) > 1
+        }
+        for game, team, player in incoming_identity_rows:
+            provider_id = player.athlete.provider_id
+            source_id = player.athlete.provider_source_id
+            reasons = []
+            if provider_id in conflicting_provider_ids:
+                reasons.append(
+                    "provider player ID arrived with conflicting source IDs"
+                )
+            if source_id in conflicting_source_ids:
+                reasons.append(
+                    "provider source ID arrived with conflicting player IDs"
+                )
+            if reasons:
+                discrepancies.append(
+                    _identity_discrepancy(
+                        window,
+                        game.provider_game_id,
+                        team.provider_team_id,
+                        provider_id,
+                        "; ".join(reasons),
+                    )
+                )
+
         canonical_groups: dict[
             tuple[int, int, str],
             list[
@@ -1345,6 +1401,34 @@ class NCAAGameSynchronizationService:
             ],
         ] = defaultdict(list)
         tainted_canonical_keys: set[tuple[int, int, str]] = set()
+
+        def taint_implicated_canonical_targets(
+            game: NCAAGame,
+            team: NCAATeam,
+            player: NormalizedPlayerGameStat,
+        ) -> None:
+            athlete_row = player.athlete
+            implicated = {
+                candidate.athlete_id: candidate
+                for candidate in (
+                    identities_by_provider.get(athlete_row.provider_id),
+                    identities_by_source.get(athlete_row.provider_source_id)
+                    if athlete_row.provider_source_id is not None
+                    else None,
+                )
+                if candidate is not None
+            }
+            for candidate in implicated.values():
+                group_key = (
+                    game.id,
+                    team.id,
+                    f"athlete:{candidate.athlete_id:020d}",
+                )
+                canonical_groups[group_key].append(
+                    (game, team, player, candidate)
+                )
+                tainted_canonical_keys.add(group_key)
+
         for game, team, deduplicated in valid_boxes.values():
             player_sets = (
                 (deduplicated.players, False),
@@ -1352,6 +1436,13 @@ class NCAAGameSynchronizationService:
             )
             for players, tainted in player_sets:
                 for player in players:
+                    if (
+                        player.athlete.provider_id in conflicting_provider_ids
+                        or player.athlete.provider_source_id
+                        in conflicting_source_ids
+                    ):
+                        taint_implicated_canonical_targets(game, team, player)
+                        continue
                     identity, valid = self._preview_game_identity(
                         player,
                         identities_by_provider,
@@ -1362,32 +1453,7 @@ class NCAAGameSynchronizationService:
                         team.provider_team_id,
                     )
                     if not valid:
-                        if tainted:
-                            athlete_row = player.athlete
-                            implicated = {
-                                candidate.athlete_id: candidate
-                                for candidate in (
-                                    identities_by_provider.get(
-                                        athlete_row.provider_id
-                                    ),
-                                    identities_by_source.get(
-                                        athlete_row.provider_source_id
-                                    )
-                                    if athlete_row.provider_source_id is not None
-                                    else None,
-                                )
-                                if candidate is not None
-                            }
-                            for candidate in implicated.values():
-                                group_key = (
-                                    game.id,
-                                    team.id,
-                                    f"athlete:{candidate.athlete_id:020d}",
-                                )
-                                canonical_groups[group_key].append(
-                                    (game, team, player, candidate)
-                                )
-                                tainted_canonical_keys.add(group_key)
+                        taint_implicated_canonical_targets(game, team, player)
                         continue
                     canonical_key = (
                         f"athlete:{identity.athlete_id:020d}"
@@ -1401,7 +1467,49 @@ class NCAAGameSynchronizationService:
                     if tainted:
                         tainted_canonical_keys.add(group_key)
 
+        game_canonical_groups: dict[
+            tuple[int, str], list[tuple[int, int, str]]
+        ] = defaultdict(list)
+        for group_key in canonical_groups:
+            game_id, _, canonical_key = group_key
+            game_canonical_groups[(game_id, canonical_key)].append(group_key)
+
+        cross_team_canonical_keys: set[tuple[int, int, str]] = set()
+        for game_canonical_key in sorted(game_canonical_groups):
+            group_keys = sorted(game_canonical_groups[game_canonical_key])
+            team_ids = {group_key[1] for group_key in group_keys}
+            if len(team_ids) < 2:
+                continue
+
+            cross_team_canonical_keys.update(group_keys)
+            matches = [
+                match
+                for group_key in group_keys
+                for match in canonical_groups[group_key]
+            ]
+            game = matches[0][0]
+            discrepancies.append(
+                _cross_team_canonical_collision_discrepancy(
+                    window,
+                    game,
+                    [(match[1], match[2]) for match in matches],
+                    game_canonical_key[1],
+                )
+            )
+            athlete_ids = {
+                identity.athlete_id
+                for *_, identity in matches
+                if identity is not None
+            }
+            quarantined_stat_keys.update(
+                (game.id, team_id, athlete_id)
+                for team_id in team_ids
+                for athlete_id in athlete_ids
+            )
+
         for canonical_key in sorted(canonical_groups):
+            if canonical_key in cross_team_canonical_keys:
+                continue
             matches = canonical_groups[canonical_key]
             game, team = matches[0][:2]
             tainted = canonical_key in tainted_canonical_keys
@@ -1429,10 +1537,21 @@ class NCAAGameSynchronizationService:
                             (game.id, team.id, identity.athlete_id)
                         )
                     continue
-            game, team, player, identity = min(
+            game, team, player, _ = min(
                 matches,
                 key=lambda match: _game_provider_identity_pair(match[2]),
             )
+            identity, valid = self._preview_game_identity(
+                player,
+                identities_by_provider,
+                identities_by_source,
+                discrepancies,
+                window,
+                game.provider_game_id,
+                team.provider_team_id,
+            )
+            if not valid:
+                continue
             athlete = self._apply_game_athlete(
                 player,
                 identity,
@@ -1574,6 +1693,20 @@ class NCAAGameSynchronizationService:
                     provider_team_id,
                     athlete_row.provider_id,
                     "provider player ID and source ID resolve to different athletes",
+                )
+            )
+            return None, False
+        if (
+            source_identity is not None
+            and source_identity.provider_player_id != athlete_row.provider_id
+        ):
+            discrepancies.append(
+                _identity_discrepancy(
+                    window,
+                    provider_game_id,
+                    provider_team_id,
+                    athlete_row.provider_id,
+                    "provider source ID appeared with a different player ID",
                 )
             )
             return None, False
@@ -2095,6 +2228,60 @@ def _all_game_stats_semantically_identical(
 ) -> bool:
     first = _game_stat_semantic_values(rows[0])
     return all(_game_stat_semantic_values(row) == first for row in rows[1:])
+
+
+def _cross_team_canonical_collision_discrepancy(
+    window: UTCDateWindow,
+    game: NCAAGame,
+    rows: list[tuple[NCAATeam, NormalizedPlayerGameStat]],
+    canonical_key: str,
+) -> SyncDiscrepancy:
+    identifiers = [
+        {
+            "provider_player_id": row.athlete.provider_id,
+            "provider_source_id": row.athlete.provider_source_id,
+            "provider_team_id": team.provider_team_id,
+        }
+        for team, row in sorted(
+            rows,
+            key=lambda match: (
+                match[0].provider_team_id,
+                _game_provider_identity_pair(match[1]),
+            ),
+        )
+    ]
+    provider_team_ids = sorted(
+        {identifier["provider_team_id"] for identifier in identifiers}
+    )
+    return _discrepancy(
+        window,
+        code="canonical_cross_team_game_stat_conflict_quarantined",
+        severity="error",
+        dataset="player_game_stats",
+        message=(
+            "one canonical athlete was claimed by opposing teams in the same "
+            "game; every affected game-stat target was quarantined"
+        ),
+        provider_game_id=game.provider_game_id,
+        provider_player_id=identifiers[0]["provider_player_id"],
+        details={
+            "canonical_target": canonical_key,
+            "committed_rows": "0",
+            "incoming_rows": str(len(rows)),
+            "provider_identifiers": json.dumps(
+                identifiers,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                sort_keys=True,
+            ),
+            "provider_team_ids": json.dumps(
+                provider_team_ids,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
+            "quarantined_targets": str(len(provider_team_ids)),
+        },
+    )
 
 
 def _game_canonical_collision_discrepancy(

@@ -559,6 +559,244 @@ def test_conflicting_provider_duplicates_taint_all_canonical_aliases(
         assert "deion-701" in evidence["provider_identifiers"]
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_new_identity_claimed_by_both_teams_is_quarantined(
+    db_session: Session,
+    reverse: bool,
+) -> None:
+    _seed_directory(db_session)
+    client = FakeGameClient()
+    shared = _aliased_player_payload(
+        900,
+        "same-source",
+        "Cross-Team Player",
+        points=25,
+    )
+    client.boxes[0]["players"] = [
+        shared,
+        _player_payload(102, "Valid Home Player"),
+    ]
+    client.boxes[1]["players"] = [
+        deepcopy(shared),
+        _player_payload(103, "Valid Away Player"),
+    ]
+    if reverse:
+        client.boxes.reverse()
+        for box in client.boxes:
+            box["players"].reverse()
+
+    summary = NCAAGameSynchronizationService(
+        db_session, client, min_refresh_minutes=0
+    ).sync_range(2027, start=START, end=END, force=True)
+
+    assert summary.discrepancy_counts[
+        "canonical_cross_team_game_stat_conflict_quarantined"
+    ] == 1
+    conflict = next(
+        row
+        for row in summary.discrepancies
+        if row.code
+        == "canonical_cross_team_game_stat_conflict_quarantined"
+    )
+    assert conflict.severity == "error"
+    assert conflict.provider_game_id == "500"
+    assert dict(conflict.details) == {
+        "canonical_target": "provider:900",
+        "committed_rows": "0",
+        "incoming_rows": "2",
+        "provider_identifiers": (
+            '[{"provider_player_id":"900",'
+            '"provider_source_id":"same-source",'
+            '"provider_team_id":"10"},'
+            '{"provider_player_id":"900",'
+            '"provider_source_id":"same-source",'
+            '"provider_team_id":"99"}]'
+        ),
+        "provider_team_ids": '["10","99"]',
+        "quarantined_targets": "2",
+    }
+    assert db_session.scalar(
+        select(func.count(NCAAExternalPlayerIdentity.id)).where(
+            NCAAExternalPlayerIdentity.provider_player_id == "900"
+        )
+    ) == 0
+    assert summary.player_rows_created == 2
+    assert db_session.scalar(select(func.count(NCAAPlayerGameStat.id))) == 2
+    assert "historical_player_row_omitted" not in summary.discrepancy_counts
+
+
+def test_cross_team_alias_quarantine_preserves_stored_stat_and_replays_safely(
+    db_session: Session,
+) -> None:
+    _seed_directory(db_session)
+    athlete = _seed_dual_alias_athlete(db_session, name="Deion Ware")
+    client = FakeGameClient()
+    client.boxes[0]["players"] = [
+        _aliased_player_payload(
+            700,
+            "deion-700",
+            "Deion Ware",
+            points=20,
+        ),
+        _player_payload(100, "Valid Home Player"),
+    ]
+    service = NCAAGameSynchronizationService(
+        db_session, client, min_refresh_minutes=0
+    )
+    service.sync_range(2027, start=START, end=END, force=True)
+    stored = db_session.scalar(
+        select(NCAAPlayerGameStat).where(
+            NCAAPlayerGameStat.athlete_id == athlete.id
+        )
+    )
+    assert stored is not None and stored.points == 20
+    persisted_discrepancies = db_session.scalar(
+        select(func.count(NCAASyncDiscrepancy.id))
+    )
+
+    client.boxes[0]["players"][0]["points"] = 31
+    client.boxes[1]["players"].insert(
+        0,
+        _aliased_player_payload(
+            701,
+            "deion-701",
+            "Deion Ware",
+            points=32,
+        ),
+    )
+    dry_run = service.sync_range(
+        2027,
+        start=START,
+        end=END,
+        dry_run=True,
+        force=True,
+    )
+    db_session.refresh(stored)
+    assert stored.points == 20
+    assert db_session.scalar(
+        select(func.count(NCAASyncDiscrepancy.id))
+    ) == persisted_discrepancies
+
+    execute = service.sync_range(2027, start=START, end=END, force=True)
+    client.boxes.reverse()
+    for box in client.boxes:
+        box["players"].reverse()
+    repeated = service.sync_range(2027, start=START, end=END, force=True)
+
+    db_session.refresh(stored)
+    assert stored.points == 20
+    assert db_session.scalar(
+        select(func.count(NCAAPlayerGameStat.id)).where(
+            NCAAPlayerGameStat.athlete_id == athlete.id
+        )
+    ) == 1
+    assert db_session.scalar(select(func.count(NCAAPlayerGameStat.id))) == 3
+    for summary in (dry_run, execute, repeated):
+        assert summary.discrepancy_counts[
+            "canonical_cross_team_game_stat_conflict_quarantined"
+        ] == 1
+        assert (
+            "canonical_game_stat_collision_quarantined"
+            not in summary.discrepancy_counts
+        )
+        assert "historical_player_row_omitted" not in summary.discrepancy_counts
+        assert summary.player_rows_unchanged == 2
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_source_owner_conflict_taints_canonical_alias_on_opposing_team(
+    db_session: Session,
+    reverse: bool,
+) -> None:
+    _seed_directory(db_session)
+    athlete, provider_alias, source_alias, valid_alias = (
+        _seed_source_owner_aliases(db_session)
+    )
+    client = FakeGameClient()
+    client.boxes[0]["players"] = [
+        _aliased_player_payload(
+            700,
+            "source-owned-by-701",
+            "Canonical Athlete",
+            points=20,
+        ),
+        _player_payload(100, "Valid Home Player"),
+    ]
+    client.boxes[1]["players"] = [
+        _aliased_player_payload(
+            702,
+            "source-702",
+            "Canonical Athlete",
+            points=21,
+        ),
+        _player_payload(101, "Valid Away Player"),
+    ]
+    if reverse:
+        client.boxes.reverse()
+        for box in client.boxes:
+            box["players"].reverse()
+
+    summary = NCAAGameSynchronizationService(
+        db_session, client, min_refresh_minutes=0
+    ).sync_range(2027, start=START, end=END, force=True)
+
+    db_session.refresh(provider_alias)
+    db_session.refresh(source_alias)
+    db_session.refresh(valid_alias)
+    assert provider_alias.provider_source_id is None
+    assert source_alias.provider_source_id == "source-owned-by-701"
+    assert valid_alias.provider_source_id == "source-702"
+    assert summary.discrepancy_counts["athlete_identity_conflict"] == 1
+    assert summary.discrepancy_counts[
+        "canonical_cross_team_game_stat_conflict_quarantined"
+    ] == 1
+    assert db_session.scalar(
+        select(func.count(NCAAPlayerGameStat.id)).where(
+            NCAAPlayerGameStat.athlete_id == athlete.id
+        )
+    ) == 0
+    assert summary.player_rows_created == 2
+    assert db_session.scalar(select(func.count(NCAAPlayerGameStat.id))) == 2
+    assert "historical_player_row_omitted" not in summary.discrepancy_counts
+
+
+def test_same_identity_may_represent_different_teams_in_different_games(
+    db_session: Session,
+) -> None:
+    _seed_directory(db_session)
+    client = FakeGameClient()
+    _configure_same_window_player(client, [500, 501])
+    transferred_player = client.boxes[2]["players"][0]
+    client.boxes[2]["players"] = [
+        _player_payload(10_501, "Second Game Home Player")
+    ]
+    client.boxes[3]["players"] = [transferred_player]
+    service = NCAAGameSynchronizationService(
+        db_session, client, min_refresh_minutes=0
+    )
+
+    first = service.sync_range(2027, start=START, end=END, force=True)
+    repeated = service.sync_range(2027, start=START, end=END, force=True)
+
+    identity = db_session.scalar(
+        select(NCAAExternalPlayerIdentity).where(
+            NCAAExternalPlayerIdentity.provider_player_id == "900"
+        )
+    )
+    assert identity is not None
+    assert "canonical_cross_team_game_stat_conflict_quarantined" not in (
+        first.discrepancy_counts
+    )
+    assert db_session.scalar(
+        select(func.count(NCAAPlayerGameStat.id)).where(
+            NCAAPlayerGameStat.athlete_id == identity.athlete_id
+        )
+    ) == 2
+    assert first.player_rows_created == 4
+    assert repeated.player_rows_created == 0
+    assert repeated.player_rows_unchanged == 4
+
+
 def test_conflicting_provider_and_source_identities_are_quarantined(
     db_session: Session,
 ) -> None:
@@ -643,6 +881,447 @@ def test_existing_null_athlete_source_id_is_filled_normally(
     assert identity.provider_source_id == "source-100"
     assert "athlete_identity_conflict" not in summary.discrepancy_counts
     assert db_session.scalar(select(func.count(NCAAPlayerGameStat.id))) == 2
+
+
+def test_new_same_window_athlete_is_reused_across_two_games(
+    db_session: Session,
+) -> None:
+    _seed_directory(db_session)
+    client = FakeGameClient()
+    _configure_same_window_player(client, [500, 501])
+
+    summary = NCAAGameSynchronizationService(
+        db_session, client, min_refresh_minutes=0
+    ).sync_range(2027, start=START, end=END, force=True)
+
+    identities = db_session.scalars(
+        select(NCAAExternalPlayerIdentity).where(
+            NCAAExternalPlayerIdentity.provider_player_id == "900"
+        )
+    ).all()
+    assert len(identities) == 1
+    assert identities[0].provider_source_id == "same-window-900"
+    assert db_session.scalar(
+        select(func.count(NCAAPlayerGameStat.id)).where(
+            NCAAPlayerGameStat.athlete_id == identities[0].athlete_id
+        )
+    ) == 2
+    assert summary.games_created == 2
+    assert summary.player_rows_created == 4
+
+
+def test_new_same_window_athlete_is_reused_across_many_games(
+    db_session: Session,
+) -> None:
+    _seed_directory(db_session)
+    client = FakeGameClient()
+    _configure_same_window_player(client, [500, 501, 502, 503])
+
+    NCAAGameSynchronizationService(
+        db_session, client, min_refresh_minutes=0
+    ).sync_range(2027, start=START, end=END, force=True)
+
+    identity = db_session.scalar(
+        select(NCAAExternalPlayerIdentity).where(
+            NCAAExternalPlayerIdentity.provider_player_id == "900"
+        )
+    )
+    assert identity is not None
+    assert db_session.scalar(
+        select(func.count(NCAAExternalPlayerIdentity.id)).where(
+            NCAAExternalPlayerIdentity.provider_player_id == "900"
+        )
+    ) == 1
+    assert db_session.scalar(
+        select(func.count(NCAAPlayerGameStat.id)).where(
+            NCAAPlayerGameStat.athlete_id == identity.athlete_id
+        )
+    ) == 4
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_new_same_window_identity_reuse_is_order_independent(
+    db_session: Session,
+    reverse: bool,
+) -> None:
+    _seed_directory(db_session)
+    client = FakeGameClient()
+    _configure_same_window_player(client, [500, 501, 502])
+    if reverse:
+        client.games.reverse()
+        client.boxes.reverse()
+
+    summary = NCAAGameSynchronizationService(
+        db_session, client, min_refresh_minutes=0
+    ).sync_range(2027, start=START, end=END, force=True)
+
+    identity = db_session.scalar(
+        select(NCAAExternalPlayerIdentity).where(
+            NCAAExternalPlayerIdentity.provider_player_id == "900"
+        )
+    )
+    assert identity is not None
+    assert identity.provider_source_id == "same-window-900"
+    assert db_session.scalar(
+        select(func.count(NCAAPlayerGameStat.id)).where(
+            NCAAPlayerGameStat.athlete_id == identity.athlete_id
+        )
+    ) == 3
+    assert summary.discrepancy_counts.get("athlete_identity_conflict", 0) == 0
+
+
+def test_existing_same_window_athlete_is_reused_across_games(
+    db_session: Session,
+) -> None:
+    _seed_directory(db_session)
+    identity = _seed_external_identity(
+        db_session,
+        provider_player_id="900",
+        provider_source_id="same-window-900",
+    )
+    client = FakeGameClient()
+    _configure_same_window_player(client, [500, 501, 502])
+
+    NCAAGameSynchronizationService(
+        db_session, client, min_refresh_minutes=0
+    ).sync_range(2027, start=START, end=END, force=True)
+
+    assert db_session.scalar(
+        select(func.count(NCAAExternalPlayerIdentity.id)).where(
+            NCAAExternalPlayerIdentity.provider_player_id == "900"
+        )
+    ) == 1
+    assert db_session.scalar(
+        select(func.count(NCAAPlayerGameStat.id)).where(
+            NCAAPlayerGameStat.athlete_id == identity.athlete_id
+        )
+    ) == 3
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_same_window_identity_conflicts_are_deterministically_quarantined(
+    db_session: Session,
+    reverse: bool,
+) -> None:
+    _seed_directory(db_session)
+    client = FakeGameClient()
+    _configure_same_window_player(client, [500, 501])
+    client.boxes[2]["players"][0]["athleteSourceId"] = "conflicting-source"
+    if reverse:
+        client.games.reverse()
+        client.boxes.reverse()
+
+    summary = NCAAGameSynchronizationService(
+        db_session, client, min_refresh_minutes=0
+    ).sync_range(2027, start=START, end=END, force=True)
+
+    conflicts = [
+        row
+        for row in summary.discrepancies
+        if row.code == "athlete_identity_conflict"
+        and row.provider_player_id == "900"
+    ]
+    assert len(conflicts) == 2
+    assert db_session.scalar(
+        select(func.count(NCAAExternalPlayerIdentity.id)).where(
+            NCAAExternalPlayerIdentity.provider_player_id == "900"
+        )
+    ) == 0
+    assert db_session.scalar(select(func.count(NCAAPlayerGameStat.id))) == 2
+
+
+def test_same_window_source_claimed_by_two_provider_ids_is_quarantined(
+    db_session: Session,
+) -> None:
+    _seed_directory(db_session)
+    client = FakeGameClient()
+    _configure_same_window_player(client, [500, 501])
+    client.boxes[2]["players"][0]["athleteId"] = 901
+
+    summary = NCAAGameSynchronizationService(
+        db_session, client, min_refresh_minutes=0
+    ).sync_range(2027, start=START, end=END, force=True)
+
+    assert summary.discrepancy_counts["athlete_identity_conflict"] == 2
+    assert db_session.scalar(
+        select(func.count(NCAAExternalPlayerIdentity.id)).where(
+            NCAAExternalPlayerIdentity.provider_source_id == "same-window-900"
+        )
+    ) == 0
+    assert db_session.scalar(select(func.count(NCAAPlayerGameStat.id))) == 2
+
+
+def test_same_window_identity_reuse_dry_run_rolls_back(
+    db_session: Session,
+) -> None:
+    _seed_directory(db_session)
+    initial_athletes = db_session.scalar(select(func.count(NCAAAthlete.id)))
+    client = FakeGameClient()
+    _configure_same_window_player(client, [500, 501, 502])
+
+    summary = NCAAGameSynchronizationService(
+        db_session, client, min_refresh_minutes=0
+    ).sync_range(
+        2027,
+        start=START,
+        end=END,
+        dry_run=True,
+        force=True,
+    )
+
+    assert summary.player_rows_created == 6
+    assert db_session.scalar(select(func.count(NCAAGame.id))) == 0
+    assert db_session.scalar(select(func.count(NCAAPlayerGameStat.id))) == 0
+    assert (
+        db_session.scalar(select(func.count(NCAAExternalPlayerIdentity.id))) == 0
+    )
+    assert db_session.scalar(select(func.count(NCAAAthlete.id))) == initial_athletes
+
+
+def test_canonical_alias_reuse_across_games_is_unchanged(
+    db_session: Session,
+) -> None:
+    _seed_directory(db_session)
+    athlete = _seed_dual_alias_athlete(db_session, name="Deion Ware")
+    client = FakeGameClient()
+    _configure_same_window_player(
+        client,
+        [500, 501],
+        provider_player_id=700,
+        provider_source_id="deion-700",
+        name="Deion Ware",
+    )
+
+    NCAAGameSynchronizationService(
+        db_session, client, min_refresh_minutes=0
+    ).sync_range(2027, start=START, end=END, force=True)
+
+    assert db_session.scalar(
+        select(func.count(NCAAPlayerGameStat.id)).where(
+            NCAAPlayerGameStat.athlete_id == athlete.id
+        )
+    ) == 2
+    assert db_session.scalar(
+        select(func.count(NCAAExternalPlayerIdentity.id)).where(
+            NCAAExternalPlayerIdentity.athlete_id == athlete.id
+        )
+    ) == 2
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_canonical_alias_source_owner_conflict_quarantines_target(
+    db_session: Session,
+    reverse: bool,
+) -> None:
+    _seed_directory(db_session)
+    athlete, provider_alias, source_alias, valid_alias = (
+        _seed_source_owner_aliases(db_session)
+    )
+    client = FakeGameClient()
+    client.boxes[0]["players"] = [
+        _aliased_player_payload(
+            700,
+            "source-owned-by-701",
+            "Canonical Athlete",
+            points=20,
+        ),
+        _aliased_player_payload(
+            702,
+            "source-702",
+            "Canonical Athlete",
+            points=20,
+        ),
+    ]
+    if reverse:
+        client.games.reverse()
+        client.boxes.reverse()
+        client.boxes[1]["players"].reverse()
+
+    summary = NCAAGameSynchronizationService(
+        db_session, client, min_refresh_minutes=0
+    ).sync_range(2027, start=START, end=END, force=True)
+
+    db_session.refresh(provider_alias)
+    db_session.refresh(source_alias)
+    db_session.refresh(valid_alias)
+    assert provider_alias.provider_source_id is None
+    assert source_alias.provider_source_id == "source-owned-by-701"
+    assert valid_alias.provider_source_id == "source-702"
+    assert summary.discrepancy_counts["athlete_identity_conflict"] == 1
+    assert (
+        summary.discrepancy_counts[
+            "canonical_game_stat_collision_quarantined"
+        ]
+        == 1
+    )
+    assert summary.player_rows_created == 1
+    assert db_session.scalar(
+        select(func.count(NCAAPlayerGameStat.id)).where(
+            NCAAPlayerGameStat.athlete_id == athlete.id
+        )
+    ) == 0
+    assert db_session.scalar(select(func.count(NCAAPlayerGameStat.id))) == 1
+    run = db_session.scalar(select(NCAADataSyncRun))
+    assert run is not None and run.status == "succeeded"
+    assert run.records_applied == 2
+    assert db_session.scalar(select(func.count(NCAASyncDiscrepancy.id))) == len(
+        summary.discrepancies
+    )
+
+
+def test_window_source_conflict_cannot_bypass_canonical_quarantine(
+    db_session: Session,
+) -> None:
+    _seed_directory(db_session)
+    athlete, provider_alias, source_alias, valid_alias = (
+        _seed_source_owner_aliases(db_session)
+    )
+    client = FakeGameClient()
+    client.boxes[0]["players"] = [
+        _aliased_player_payload(
+            700,
+            "source-owned-by-701",
+            "Canonical Athlete",
+            points=20,
+        ),
+        _aliased_player_payload(
+            701,
+            "source-owned-by-701",
+            "Canonical Athlete",
+            points=20,
+        ),
+        _aliased_player_payload(
+            702,
+            "source-702",
+            "Canonical Athlete",
+            points=20,
+        ),
+    ]
+
+    summary = NCAAGameSynchronizationService(
+        db_session, client, min_refresh_minutes=0
+    ).sync_range(2027, start=START, end=END, force=True)
+
+    db_session.refresh(provider_alias)
+    db_session.refresh(source_alias)
+    db_session.refresh(valid_alias)
+    assert provider_alias.provider_source_id is None
+    assert source_alias.provider_source_id == "source-owned-by-701"
+    assert valid_alias.provider_source_id == "source-702"
+    assert summary.discrepancy_counts["athlete_identity_conflict"] == 2
+    assert (
+        summary.discrepancy_counts[
+            "canonical_game_stat_collision_quarantined"
+        ]
+        == 1
+    )
+    assert db_session.scalar(
+        select(func.count(NCAAPlayerGameStat.id)).where(
+            NCAAPlayerGameStat.athlete_id == athlete.id
+        )
+    ) == 0
+    assert db_session.scalar(select(func.count(NCAAPlayerGameStat.id))) == 1
+
+
+def test_valid_canonical_aliases_with_distinct_source_ownership_coexist(
+    db_session: Session,
+) -> None:
+    _seed_directory(db_session)
+    athlete, provider_alias, source_alias, _ = _seed_source_owner_aliases(
+        db_session
+    )
+    client = FakeGameClient()
+    provider_row = _aliased_player_payload(
+        700,
+        "unused",
+        "Canonical Athlete",
+        points=20,
+    )
+    provider_row["athleteSourceId"] = None
+    client.boxes[0]["players"] = [
+        provider_row,
+        _aliased_player_payload(
+            701,
+            "source-owned-by-701",
+            "Canonical Athlete",
+            points=20,
+        ),
+    ]
+
+    summary = NCAAGameSynchronizationService(
+        db_session, client, min_refresh_minutes=0
+    ).sync_range(2027, start=START, end=END, force=True)
+
+    db_session.refresh(provider_alias)
+    db_session.refresh(source_alias)
+    assert provider_alias.provider_source_id is None
+    assert source_alias.provider_source_id == "source-owned-by-701"
+    assert "athlete_identity_conflict" not in summary.discrepancy_counts
+    assert (
+        summary.discrepancy_counts[
+            "canonical_game_stat_collision_deduplicated"
+        ]
+        == 1
+    )
+    assert db_session.scalar(
+        select(func.count(NCAAPlayerGameStat.id)).where(
+            NCAAPlayerGameStat.athlete_id == athlete.id
+        )
+    ) == 1
+
+
+def test_canonical_alias_source_owner_conflict_dry_run_rolls_back(
+    db_session: Session,
+) -> None:
+    _seed_directory(db_session)
+    athlete, provider_alias, source_alias, _ = _seed_source_owner_aliases(
+        db_session
+    )
+    client = FakeGameClient()
+    client.boxes[0]["players"] = [
+        _aliased_player_payload(
+            700,
+            "source-owned-by-701",
+            "Canonical Athlete",
+            points=20,
+        ),
+        _aliased_player_payload(
+            702,
+            "source-702",
+            "Canonical Athlete",
+            points=20,
+        ),
+    ]
+
+    summary = NCAAGameSynchronizationService(
+        db_session, client, min_refresh_minutes=0
+    ).sync_range(
+        2027,
+        start=START,
+        end=END,
+        dry_run=True,
+        force=True,
+    )
+
+    db_session.refresh(provider_alias)
+    db_session.refresh(source_alias)
+    assert provider_alias.provider_source_id is None
+    assert source_alias.provider_source_id == "source-owned-by-701"
+    assert summary.discrepancy_counts["athlete_identity_conflict"] == 1
+    assert (
+        summary.discrepancy_counts[
+            "canonical_game_stat_collision_quarantined"
+        ]
+        == 1
+    )
+    assert db_session.scalar(
+        select(func.count(NCAAExternalPlayerIdentity.id)).where(
+            NCAAExternalPlayerIdentity.athlete_id == athlete.id
+        )
+    ) == 3
+    assert db_session.scalar(select(func.count(NCAAPlayerGameStat.id))) == 0
+    assert db_session.scalar(select(func.count(NCAADataSyncRun.id))) == 0
+    assert db_session.scalar(select(func.count(NCAASyncDiscrepancy.id))) == 0
 
 
 def test_incomplete_final_game_boxes_are_reported_without_invented_rows(
@@ -992,6 +1671,40 @@ def _seed_dual_alias_athlete(
     return athlete
 
 
+def _seed_source_owner_aliases(
+    session: Session,
+) -> tuple[
+    NCAAAthlete,
+    NCAAExternalPlayerIdentity,
+    NCAAExternalPlayerIdentity,
+    NCAAExternalPlayerIdentity,
+]:
+    athlete = NCAAAthlete(display_name="Canonical Athlete")
+    session.add(athlete)
+    session.flush()
+    provider_alias = NCAAExternalPlayerIdentity(
+        athlete_id=athlete.id,
+        provider="cbbd",
+        provider_player_id="700",
+        provider_source_id=None,
+    )
+    source_alias = NCAAExternalPlayerIdentity(
+        athlete_id=athlete.id,
+        provider="cbbd",
+        provider_player_id="701",
+        provider_source_id="source-owned-by-701",
+    )
+    valid_alias = NCAAExternalPlayerIdentity(
+        athlete_id=athlete.id,
+        provider="cbbd",
+        provider_player_id="702",
+        provider_source_id="source-702",
+    )
+    session.add_all([provider_alias, source_alias, valid_alias])
+    session.commit()
+    return athlete, provider_alias, source_alias, valid_alias
+
+
 def _correct_away_participant(client: FakeGameClient, team_id: int) -> None:
     client.games[0]["awayTeamId"] = team_id
     client.games[0]["awayTeam"] = f"Corrected Opponent {team_id}"
@@ -1018,6 +1731,32 @@ def _append_valid_game(client: FakeGameClient, game_id: int) -> None:
         box["startDate"] = start.isoformat().replace("+00:00", "Z")
     client.games.append(game)
     client.boxes.extend(boxes)
+
+
+def _configure_same_window_player(
+    client: FakeGameClient,
+    game_ids: list[int],
+    *,
+    provider_player_id: int = 900,
+    provider_source_id: str = "same-window-900",
+    name: str = "Same Window Player",
+) -> None:
+    assert game_ids and game_ids[0] == 500
+    for game_id in game_ids[1:]:
+        _append_valid_game(client, game_id)
+    for index, game_id in enumerate(game_ids):
+        home_box = client.boxes[index * 2]
+        away_box = client.boxes[index * 2 + 1]
+        home_player = _aliased_player_payload(
+            provider_player_id,
+            provider_source_id,
+            name,
+            points=20 + index,
+        )
+        home_box["players"] = [home_player]
+        away_box["players"] = [
+            _player_payload(10_000 + game_id, f"Opponent {game_id}")
+        ]
 
 
 def _game_payload() -> dict:
