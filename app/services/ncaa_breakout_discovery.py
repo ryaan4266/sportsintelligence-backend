@@ -27,6 +27,7 @@ from app.schemas.ncaa import (
     NCAABreakoutPlayerDetailResponse,
     NCAABreakoutPlayerResponse,
     NCAABreakoutSampleResponse,
+    NCAABreakoutTeamResponse,
     NCAABreakoutWindowResponse,
     NCAAPagination,
 )
@@ -94,6 +95,7 @@ class _BreakoutContext:
     players: tuple[PlayerBreakoutResult, ...]
     players_by_id: Mapping[int, PlayerBreakoutResult]
     names_by_id: Mapping[int, str]
+    team_names_by_id: Mapping[int, str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,7 +186,7 @@ class NCAABreakoutReadService:
             )
         ]
         return NCAABreakoutLeaderboardResponse(
-            metadata=self._metadata(context.pipeline),
+            metadata=self._metadata(context),
             items=[
                 self._player_item(context, player)
                 for player in candidates[offset : offset + limit]
@@ -216,7 +218,7 @@ class NCAABreakoutReadService:
         item = self._player_item(context, player).model_dump()
         return NCAABreakoutPlayerDetailResponse(
             **item,
-            metadata=self._metadata(context.pipeline),
+            metadata=self._metadata(context),
             eligibility_reasons=list(player.eligibility_reasons),
             exclusion_counts=dict(player.exclusion_counts),
             raw_opportunity=self._number(player.raw_opportunity),
@@ -247,7 +249,7 @@ class NCAABreakoutReadService:
     def methodology(self, *, season: int) -> NCAABreakoutMethodologyResponse:
         context = self._context(season)
         config = DEFAULT_CONFIG
-        metadata = self._metadata(context.pipeline)
+        metadata = self._metadata(context)
         return NCAABreakoutMethodologyResponse(
             methodology_version=METHODOLOGY_VERSION,
             coverage_policy_version=COVERAGE_POLICY_VERSION,
@@ -314,6 +316,30 @@ class NCAABreakoutReadService:
             ],
         )
 
+    def summaries_for_athletes(
+        self,
+        *,
+        season: int,
+        athlete_ids: list[int] | tuple[int, ...],
+    ) -> dict[int, NCAABreakoutPlayerResponse]:
+        """Return requested summaries from one shared, owner-agnostic cohort.
+
+        The complete cohort remains process-cached. The caller composes these public
+        summaries with owner-scoped data and must never cache that composition.
+        """
+
+        unique_ids = tuple(sorted(set(athlete_ids)))
+        if not unique_ids:
+            return {}
+        if any(athlete_id < 1 for athlete_id in unique_ids):
+            raise InvalidBreakoutFilter("athlete_id must be positive")
+        context = self._context(season)
+        return {
+            athlete_id: self._player_item(context, context.players_by_id[athlete_id])
+            for athlete_id in unique_ids
+            if athlete_id in context.players_by_id
+        }
+
     def _context(self, season: int) -> _BreakoutContext:
         self._validate_season(season)
         bind = self.session.get_bind()
@@ -357,6 +383,9 @@ class NCAABreakoutReadService:
             item.athlete_id: item.display_name
             for item in pipeline.inputs.athlete_names
         }
+        team_names = {
+            item.team_id: item.team_name for item in pipeline.inputs.team_names
+        }
         players = pipeline.snapshot.players if pipeline.snapshot is not None else ()
         missing_names = [
             player.athlete_id
@@ -365,6 +394,18 @@ class NCAABreakoutReadService:
         ]
         if missing_names:
             raise BreakoutReadUnavailable("Breakout data is temporarily unavailable")
+        missing_team_names = sorted(
+            {
+                team_id
+                for player in players
+                for window in (player.recent, player.baseline)
+                if window is not None
+                for team_id in window.team_ids
+                if team_id not in team_names
+            }
+        )
+        if missing_team_names:
+            raise BreakoutReadUnavailable("Breakout data is temporarily unavailable")
         return _BreakoutContext(
             pipeline=pipeline,
             players=tuple(players),
@@ -372,6 +413,7 @@ class NCAABreakoutReadService:
                 {player.athlete_id: player for player in players}
             ),
             names_by_id=MappingProxyType(names),
+            team_names_by_id=MappingProxyType(team_names),
         )
 
     def _calculate_pipeline(
@@ -446,11 +488,27 @@ class NCAABreakoutReadService:
             improvement=self._number(player.improvement),
             current_quality=self._number(player.current_quality),
             opportunity=self._number(player.opportunity),
+            recent_teams=self._teams(context, player.recent),
             recent_sample=self._sample(player.recent),
             baseline_sample=self._sample(player.baseline),
             primary_reason=player.primary_reason,
             warnings=list(player.warnings),
         )
+
+    @staticmethod
+    def _teams(
+        context: _BreakoutContext,
+        window: WindowAggregate | None,
+    ) -> list[NCAABreakoutTeamResponse]:
+        if window is None:
+            return []
+        return [
+            NCAABreakoutTeamResponse(
+                team_id=team_id,
+                team_name=context.team_names_by_id[team_id],
+            )
+            for team_id in window.team_ids
+        ]
 
     @staticmethod
     def _eligibility_class(player: PlayerBreakoutResult) -> str:
@@ -582,8 +640,9 @@ class NCAABreakoutReadService:
     @classmethod
     def _metadata(
         cls,
-        pipeline: BreakoutPipelineResult,
+        context: _BreakoutContext,
     ) -> NCAABreakoutMetadataResponse:
+        pipeline = context.pipeline
         load = pipeline.inputs.metadata
         snapshot = pipeline.snapshot.metadata if pipeline.snapshot is not None else None
         return NCAABreakoutMetadataResponse(
@@ -618,8 +677,31 @@ class NCAABreakoutReadService:
             research_status=RESEARCH_STATUS,
             filtering_policy=FILTERING_POLICY,
             team_filter_semantics=TEAM_FILTER_SEMANTICS,
+            team_options=cls._team_options(context),
             provenance_limitation=load.historical_availability_note,
         )
+
+    @classmethod
+    def _team_options(
+        cls,
+        context: _BreakoutContext,
+    ) -> list[NCAABreakoutTeamResponse]:
+        team_ids = {
+            team_id
+            for player in context.players
+            if player.score_status == "SCORED"
+            and player.eligibility_status == "ELIGIBLE"
+            and player.score is not None
+            and player.recent is not None
+            for team_id in player.recent.team_ids
+        }
+        return [
+            NCAABreakoutTeamResponse(team_id=team_id, team_name=team_name)
+            for team_name, team_id in sorted(
+                (context.team_names_by_id[team_id], team_id)
+                for team_id in team_ids
+            )
+        ]
 
     @staticmethod
     def _pagination(total: int, limit: int, offset: int) -> NCAAPagination:

@@ -17,6 +17,7 @@ from app.models import (
     NCAAGame,
     NCAAPlayerGameStat,
     NCAASeason,
+    NCAATeam,
     NCAATeamSeason,
 )
 from app.services.ncaa_breakout import (
@@ -64,6 +65,12 @@ class AthleteDisplayName:
 
 
 @dataclass(frozen=True, slots=True)
+class TeamDisplayName:
+    team_id: int
+    team_name: str
+
+
+@dataclass(frozen=True, slots=True)
 class BreakoutLoadMetadata:
     provider: str
     season: int
@@ -88,6 +95,7 @@ class BreakoutDatabaseInputs:
     games: tuple[GameInput, ...]
     player_rows: tuple[PlayerGameInput, ...]
     athlete_names: tuple[AthleteDisplayName, ...]
+    team_names: tuple[TeamDisplayName, ...]
     metadata: BreakoutLoadMetadata
 
     def display_name_for(self, athlete_id: int) -> str | None:
@@ -233,6 +241,7 @@ class NCAABreakoutDatabaseService:
 
         player_rows: list[PlayerGameInput] = []
         names: dict[int, str] = {}
+        team_names: dict[int, str] = {}
         unverified_provenance = 0
         unverified_identity = 0
         for row in player_records:
@@ -248,6 +257,7 @@ class NCAABreakoutDatabaseService:
             if not identity_verified:
                 unverified_identity += 1
             names[row.athlete_id] = row.display_name
+            team_names[row.team_id] = row.team_name
             player_rows.append(
                 PlayerGameInput(
                     season=row.ending_year,
@@ -382,6 +392,10 @@ class NCAABreakoutDatabaseService:
                 AthleteDisplayName(athlete_id, display_name)
                 for athlete_id, display_name in sorted(names.items())
             ),
+            team_names=tuple(
+                TeamDisplayName(team_id, team_name)
+                for team_id, team_name in sorted(team_names.items())
+            ),
             metadata=metadata,
         )
 
@@ -417,6 +431,7 @@ class NCAABreakoutDatabaseService:
                 NCAAPlayerGameStat.athlete_id,
                 NCAAAthlete.display_name,
                 NCAAPlayerGameStat.team_id,
+                NCAATeam.school.label("team_name"),
                 NCAAPlayerGameStat.minutes,
                 NCAAPlayerGameStat.points,
                 NCAAPlayerGameStat.rebounds,
@@ -441,6 +456,7 @@ class NCAABreakoutDatabaseService:
             .join(NCAAGame, NCAAGame.id == NCAAPlayerGameStat.game_id)
             .join(NCAASeason, NCAASeason.id == NCAAGame.season_id)
             .join(NCAAAthlete, NCAAAthlete.id == NCAAPlayerGameStat.athlete_id)
+            .join(NCAATeam, NCAATeam.id == NCAAPlayerGameStat.team_id)
             .outerjoin(
                 stat_run, stat_run.id == NCAAPlayerGameStat.last_sync_run_id
             )

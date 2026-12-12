@@ -25,6 +25,7 @@ NCAA_TABLES = {
     "ncaa_sync_discrepancies",
     "ncaa_team_seasons",
     "ncaa_teams",
+    "ncaa_watchlist_entries",
 }
 EXPECTED_TABLES = {
     "alembic_version",
@@ -319,7 +320,7 @@ def test_discrepancy_migration_is_additive_and_reversible(
         )
     engine.dispose()
 
-    command.upgrade(config, "head")
+    command.upgrade(config, "20261122_06")
     engine = sa.create_engine(database_url)
     after_tables = set(sa.inspect(engine).get_table_names())
     assert after_tables - before_tables == {"ncaa_sync_discrepancies"}
@@ -342,4 +343,113 @@ def test_discrepancy_migration_is_additive_and_reversible(
                 "WHERE idempotency_key = 'migration-preservation'"
             )
         ) == 1
+    engine.dispose()
+
+
+def test_watchlist_migration_is_additive_constrained_and_reversible(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database_url = f"sqlite:///{tmp_path / 'watchlist-migration.db'}"
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setattr(settings, "database_url", database_url)
+    config = Config(PROJECT_ROOT / "alembic.ini")
+    command.upgrade(config, "20261122_06")
+
+    engine = sa.create_engine(database_url)
+    before_tables = set(sa.inspect(engine).get_table_names())
+    with engine.begin() as connection:
+        connection.execute(sa.text("PRAGMA foreign_keys=ON"))
+        connection.execute(
+            sa.text(
+                "INSERT INTO users (id, email, password_hash, is_active) VALUES "
+                "(1, 'watchlist-owner@example.com', 'not-a-real-hash', 1), "
+                "(2, 'other-owner@example.com', 'not-a-real-hash', 1)"
+            )
+        )
+        connection.execute(
+            sa.text(
+                "INSERT INTO ncaa_athletes (id, display_name) VALUES "
+                "(1, 'Canonical Athlete')"
+            )
+        )
+    engine.dispose()
+
+    command.upgrade(config, "head")
+    engine = sa.create_engine(database_url)
+    inspector = sa.inspect(engine)
+    assert set(inspector.get_table_names()) - before_tables == {
+        "ncaa_watchlist_entries"
+    }
+    columns = {column["name"]: column for column in inspector.get_columns(
+        "ncaa_watchlist_entries"
+    )}
+    assert set(columns) == {"id", "owner_user_id", "athlete_id", "created_at"}
+    assert all(columns[name]["nullable"] is False for name in columns)
+    assert {
+        constraint["name"]: tuple(constraint["column_names"])
+        for constraint in inspector.get_unique_constraints("ncaa_watchlist_entries")
+    } == {
+        "uq_ncaa_watchlist_entries_owner_athlete": (
+            "owner_user_id",
+            "athlete_id",
+        )
+    }
+    assert {
+        index["name"] for index in inspector.get_indexes("ncaa_watchlist_entries")
+    } == {
+        "ix_ncaa_watchlist_entries_athlete",
+        "ix_ncaa_watchlist_entries_owner_created",
+    }
+    foreign_keys = {
+        tuple(foreign_key["constrained_columns"]): (
+            foreign_key["referred_table"],
+            foreign_key["options"].get("ondelete"),
+        )
+        for foreign_key in inspector.get_foreign_keys("ncaa_watchlist_entries")
+    }
+    assert foreign_keys == {
+        ("athlete_id",): ("ncaa_athletes", None),
+        ("owner_user_id",): ("users", "CASCADE"),
+    }
+
+    with engine.begin() as connection:
+        connection.execute(sa.text("PRAGMA foreign_keys=ON"))
+        connection.execute(
+            sa.text(
+                "INSERT INTO ncaa_watchlist_entries "
+                "(owner_user_id, athlete_id) VALUES (1, 1)"
+            )
+        )
+    with pytest.raises(IntegrityError):
+        with engine.begin() as connection:
+            connection.execute(sa.text("PRAGMA foreign_keys=ON"))
+            connection.execute(
+                sa.text(
+                    "INSERT INTO ncaa_watchlist_entries "
+                    "(owner_user_id, athlete_id) VALUES (1, 1)"
+                )
+            )
+    with pytest.raises(IntegrityError):
+        with engine.begin() as connection:
+            connection.execute(sa.text("PRAGMA foreign_keys=ON"))
+            connection.execute(sa.text("DELETE FROM ncaa_athletes WHERE id = 1"))
+    with engine.begin() as connection:
+        connection.execute(sa.text("PRAGMA foreign_keys=ON"))
+        connection.execute(sa.text("DELETE FROM users WHERE id = 1"))
+        assert connection.scalar(
+            sa.text("SELECT count(*) FROM ncaa_watchlist_entries")
+        ) == 0
+    engine.dispose()
+
+    command.downgrade(config, "20261122_06")
+    engine = sa.create_engine(database_url)
+    assert set(sa.inspect(engine).get_table_names()) == before_tables
+    with engine.connect() as connection:
+        assert connection.scalar(
+            sa.text("SELECT display_name FROM ncaa_athletes WHERE id = 1")
+        ) == "Canonical Athlete"
+        assert connection.scalar(
+            sa.text("SELECT email FROM users WHERE id = 2")
+        ) == "other-owner@example.com"
     engine.dispose()

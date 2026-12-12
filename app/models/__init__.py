@@ -16,6 +16,7 @@ from app.models.ncaa import (
 )
 from app.models.sports import Game, Player, PlayerGameStat, Team
 from app.models.user import User
+from app.models.watchlist import NCAAWatchlistEntry
 
 __all__ = [
     "Game",
@@ -33,6 +34,7 @@ __all__ = [
     "NCAASyncDiscrepancy",
     "NCAATeam",
     "NCAATeamSeason",
+    "NCAAWatchlistEntry",
     "Player",
     "PlayerGameStat",
     "Team",

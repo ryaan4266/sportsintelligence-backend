@@ -29,6 +29,7 @@ from app.services.ncaa_breakout_data import (
     BreakoutDatabaseInputs,
     BreakoutLoadMetadata,
     BreakoutPipelineResult,
+    TeamDisplayName,
 )
 from app.services.ncaa_breakout_discovery import (
     BreakoutReadUnavailable,
@@ -209,6 +210,10 @@ def build_pipeline(
         games=games,
         player_rows=tuple(rows),
         athlete_names=names,
+        team_names=(
+            TeamDisplayName(HOME_TEAM_ID, "Home University"),
+            TeamDisplayName(AWAY_TEAM_ID, "Away University"),
+        ),
         metadata=BreakoutLoadMetadata(
             provider="cbbd",
             season=2027,
@@ -248,6 +253,7 @@ def build_empty_pipeline() -> BreakoutPipelineResult:
         games=(),
         player_rows=(),
         athlete_names=(),
+        team_names=(),
         metadata=BreakoutLoadMetadata(
             provider="cbbd",
             season=2027,

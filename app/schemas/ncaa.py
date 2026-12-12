@@ -353,6 +353,11 @@ class NCAABreakoutConfidenceResponse(BaseModel):
     provisional: bool
 
 
+class NCAABreakoutTeamResponse(BaseModel):
+    team_id: int = Field(gt=0)
+    team_name: str
+
+
 class NCAABreakoutSampleResponse(BaseModel):
     games: int = Field(ge=0)
     minutes: float = Field(ge=0)
@@ -473,6 +478,7 @@ class NCAABreakoutMetadataResponse(BaseModel):
     research_status: str
     filtering_policy: str
     team_filter_semantics: str
+    team_options: list[NCAABreakoutTeamResponse]
     provenance_limitation: str
 
 
@@ -493,6 +499,7 @@ class NCAABreakoutPlayerResponse(BaseModel):
     improvement: float | None
     current_quality: float | None
     opportunity: float | None
+    recent_teams: list[NCAABreakoutTeamResponse]
     recent_sample: NCAABreakoutSampleResponse | None
     baseline_sample: NCAABreakoutSampleResponse | None
     primary_reason: str | None
