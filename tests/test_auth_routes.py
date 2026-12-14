@@ -1,10 +1,15 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
+import jwt
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+import app.auth as auth_dependency
 import app.queries.users as user_queries
+import app.routes.auth as auth_routes
+from app.config import settings
 from app.models import User
 from app.queries import authenticate_user, get_user_by_email
 from app.security import create_access_token, verify_password
@@ -184,6 +189,43 @@ def test_me_rejects_expired_token(client: TestClient) -> None:
     assert response.status_code == 401
 
 
+def test_me_rejects_forged_tampered_and_incomplete_tokens(
+    client: TestClient,
+) -> None:
+    registered = register_user(client)
+    now = datetime.now(timezone.utc)
+    valid = create_access_token(registered["id"])
+    header, payload, signature = valid.split(".")
+    tampered_signature = ("A" if signature[0] != "A" else "B") + signature[1:]
+    tampered = ".".join((header, payload, tampered_signature))
+    forged = jwt.encode(
+        {
+            "sub": str(registered["id"]),
+            "iat": now,
+            "exp": now + timedelta(minutes=5),
+        },
+        "wrong-secret-key-that-is-long-enough-for-this-test",
+        algorithm=settings.jwt_algorithm,
+    )
+    missing_issued_at = jwt.encode(
+        {
+            "sub": str(registered["id"]),
+            "exp": now + timedelta(minutes=5),
+        },
+        settings.jwt_secret_key,
+        algorithm=settings.jwt_algorithm,
+    )
+
+    for token in (tampered, forged, missing_issued_at):
+        response = client.get(
+            "/auth/me",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert response.status_code == 401
+        assert response.headers["www-authenticate"] == "Bearer"
+        assert response.json() == {"detail": "Could not validate credentials"}
+
+
 def test_me_rejects_token_for_nonexistent_user(client: TestClient) -> None:
     token = create_access_token(999_999)
 
@@ -212,3 +254,107 @@ def test_auth_responses_do_not_expose_security_values(client: TestClient) -> Non
 
     assert REGISTER_PAYLOAD["password"] not in combined
     assert "$argon2" not in combined
+
+
+def _private_database_error() -> OperationalError:
+    return OperationalError(
+        "statement containing email and password_hash",
+        {"email": REGISTER_PAYLOAD["email"], "password_hash": "private-hash"},
+        RuntimeError("private database detail"),
+    )
+
+
+def _assert_sanitized_unavailable(response) -> None:
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": "Authentication service is temporarily unavailable"
+    }
+    body = response.text.casefold()
+    for secret in (
+        REGISTER_PAYLOAD["email"].casefold(),
+        REGISTER_PAYLOAD["password"].casefold(),
+        "password_hash",
+        "private-hash",
+        "private database detail",
+    ):
+        assert secret not in body
+
+
+def test_register_database_failure_rolls_back_and_is_sanitized(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rollbacks = 0
+    real_rollback = db_session.rollback
+
+    def record_rollback() -> None:
+        nonlocal rollbacks
+        rollbacks += 1
+        real_rollback()
+
+    def fail_create(*_args, **_kwargs):
+        raise _private_database_error()
+
+    monkeypatch.setattr(db_session, "rollback", record_rollback)
+    monkeypatch.setattr(auth_routes, "create_user", fail_create)
+
+    response = client.post("/auth/register", json=REGISTER_PAYLOAD)
+
+    _assert_sanitized_unavailable(response)
+    assert rollbacks == 1
+
+
+def test_login_database_failure_rolls_back_and_is_sanitized(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rollbacks = 0
+    real_rollback = db_session.rollback
+
+    def record_rollback() -> None:
+        nonlocal rollbacks
+        rollbacks += 1
+        real_rollback()
+
+    def fail_authenticate(*_args, **_kwargs):
+        raise _private_database_error()
+
+    monkeypatch.setattr(db_session, "rollback", record_rollback)
+    monkeypatch.setattr(auth_routes, "authenticate_user", fail_authenticate)
+
+    response = client.post("/auth/login", json=REGISTER_PAYLOAD)
+
+    _assert_sanitized_unavailable(response)
+    assert rollbacks == 1
+
+
+def test_current_user_database_failure_rolls_back_and_is_sanitized(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    register_user(client)
+    token = login_user(client)["access_token"]
+    rollbacks = 0
+    real_rollback = db_session.rollback
+
+    def record_rollback() -> None:
+        nonlocal rollbacks
+        rollbacks += 1
+        real_rollback()
+
+    def fail_lookup(*_args, **_kwargs):
+        raise _private_database_error()
+
+    monkeypatch.setattr(db_session, "rollback", record_rollback)
+    monkeypatch.setattr(auth_dependency, "get_user_by_id", fail_lookup)
+
+    response = client.get(
+        "/auth/me",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    _assert_sanitized_unavailable(response)
+    assert rollbacks == 1

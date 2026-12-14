@@ -1,6 +1,7 @@
 import os
 import secrets
 from functools import cached_property
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
@@ -34,10 +35,29 @@ def _bounded_float_setting(
     return value
 
 
+def _origin_setting(name: str, default: str) -> str:
+    value = os.getenv(name, default).strip()
+    parsed = urlsplit(value)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError(f"{name} must be one HTTP(S) origin without a path")
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
 class Settings:
     def __init__(self) -> None:
         self.environment = os.getenv("APP_ENV", "development")
-        self.frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173")
+        self.frontend_url = _origin_setting(
+            "FRONTEND_URL",
+            "http://localhost:5173",
+        )
         jwt_secret_key = os.getenv("JWT_SECRET_KEY", "").strip()
         if jwt_secret_key and len(jwt_secret_key) < 32:
             raise ValueError("JWT_SECRET_KEY must be at least 32 characters")

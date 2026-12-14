@@ -218,6 +218,7 @@ def build_pipeline(
             provider="cbbd",
             season=2027,
             evaluation_time=CUTOFF,
+            latest_source_game_at=max(game.start_time for game in games),
             cutoff_semantics=(
                 "stored_observation_and_successful_audit_at_or_before_cutoff"
             ),
@@ -258,6 +259,7 @@ def build_empty_pipeline() -> BreakoutPipelineResult:
             provider="cbbd",
             season=2027,
             evaluation_time=CUTOFF,
+            latest_source_game_at=None,
             cutoff_semantics=(
                 "stored_observation_and_successful_audit_at_or_before_cutoff"
             ),
@@ -340,6 +342,9 @@ def test_breakout_leaderboard_is_public_paginated_and_deterministic(
     assert full["metadata"]["methodology_version"] == METHODOLOGY_VERSION
     assert full["metadata"]["coverage_policy_version"] == COVERAGE_POLICY_VERSION
     assert full["metadata"]["snapshot_status"] == "COMPLETE"
+    assert datetime.fromisoformat(
+        full["metadata"]["latest_source_game_at"]
+    ) == max(game.start_time for game in breakout_api.pipeline.inputs.games)
     assert full["metadata"]["cohort"]["scored_athletes"] == 100
     assert full["metadata"]["known_quarantined_games"] == 1
     assert "not a probability" in full["metadata"]["score_interpretation"]

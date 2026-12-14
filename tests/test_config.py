@@ -45,6 +45,36 @@ def test_jwt_configuration_uses_environment_values(monkeypatch: pytest.MonkeyPat
     assert settings.jwt_access_token_expire_minutes == 45
 
 
+def test_frontend_origin_is_normalized(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FRONTEND_URL", "https://app.example.test/")
+
+    settings = Settings()
+
+    assert settings.frontend_url == "https://app.example.test"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "*",
+        "app.example.test",
+        "ftp://app.example.test",
+        "https://user:password@app.example.test",
+        "https://app.example.test/path",
+        "https://app.example.test?mode=test",
+        "https://app.example.test#fragment",
+    ],
+)
+def test_frontend_origin_rejects_unsafe_or_non_origin_values(
+    monkeypatch: pytest.MonkeyPatch,
+    value: str,
+) -> None:
+    monkeypatch.setenv("FRONTEND_URL", value)
+
+    with pytest.raises(ValueError, match="FRONTEND_URL"):
+        Settings()
+
+
 def test_jwt_secret_is_required_outside_development(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("JWT_SECRET_KEY", raising=False)
     monkeypatch.setenv("APP_ENV", "production")

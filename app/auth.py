@@ -2,6 +2,7 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -21,6 +22,13 @@ def _authentication_error() -> HTTPException:
     )
 
 
+def authentication_service_unavailable() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Authentication service is temporarily unavailable",
+    )
+
+
 def get_current_user(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
     db: Annotated[Session, Depends(get_db)],
@@ -33,7 +41,11 @@ def get_current_user(
     except InvalidTokenError as error:
         raise _authentication_error() from error
 
-    user = get_user_by_id(db, user_id)
+    try:
+        user = get_user_by_id(db, user_id)
+    except SQLAlchemyError as error:
+        db.rollback()
+        raise authentication_service_unavailable() from error
     if user is None or not user.is_active:
         raise _authentication_error()
     return user

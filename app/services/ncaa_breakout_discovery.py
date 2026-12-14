@@ -650,6 +650,7 @@ class NCAABreakoutReadService:
             coverage_policy_version=load.coverage_policy_version,
             season=load.season,
             evaluation_cutoff=load.evaluation_time,
+            latest_source_game_at=load.latest_source_game_at,
             cutoff_policy=CUTOFF_POLICY,
             cutoff_semantics=load.cutoff_semantics,
             pipeline_status=pipeline.status,

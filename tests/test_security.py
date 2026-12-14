@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import jwt
 import pytest
@@ -53,7 +53,7 @@ def test_expired_access_token_is_rejected() -> None:
 
 def test_invalid_signature_is_rejected() -> None:
     token = jwt.encode(
-        {"sub": "42", "exp": 4_102_444_800},
+        {"sub": "42", "iat": 1_700_000_000, "exp": 4_102_444_800},
         "a-different-signing-secret",
         algorithm="HS256",
     )
@@ -74,7 +74,21 @@ def test_tampered_token_is_rejected() -> None:
 
 def test_token_without_subject_is_rejected() -> None:
     token = jwt.encode(
-        {"exp": 4_102_444_800},
+        {"iat": 1_700_000_000, "exp": 4_102_444_800},
+        settings.jwt_secret_key,
+        algorithm=settings.jwt_algorithm,
+    )
+
+    with pytest.raises(InvalidTokenError):
+        decode_access_token(token)
+
+
+def test_token_without_issued_at_is_rejected() -> None:
+    token = jwt.encode(
+        {
+            "sub": "42",
+            "exp": datetime.now(timezone.utc) + timedelta(minutes=5),
+        },
         settings.jwt_secret_key,
         algorithm=settings.jwt_algorithm,
     )

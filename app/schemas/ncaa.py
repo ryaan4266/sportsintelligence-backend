@@ -457,6 +457,7 @@ class NCAABreakoutMetadataResponse(BaseModel):
     coverage_policy_version: str
     season: int
     evaluation_cutoff: datetime
+    latest_source_game_at: datetime | None
     cutoff_policy: str
     cutoff_semantics: str
     pipeline_status: NCAABreakoutPipelineStatus

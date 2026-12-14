@@ -75,6 +75,7 @@ class BreakoutLoadMetadata:
     provider: str
     season: int
     evaluation_time: datetime
+    latest_source_game_at: datetime | None
     cutoff_semantics: CutoffSemantics
     coverage_policy_version: str
     query_count: int
@@ -358,6 +359,10 @@ class NCAABreakoutDatabaseService:
             provider=PROVIDER,
             season=season,
             evaluation_time=cutoff,
+            latest_source_game_at=max(
+                (game.start_time for game in games),
+                default=None,
+            ),
             cutoff_semantics=(
                 "stored_observation_and_successful_audit_at_or_before_cutoff"
             ),
