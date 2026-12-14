@@ -21,3 +21,14 @@ tests
 Dockerfile*
 compose*.yml
 compose*.yaml
+var
+ncaa-response-captures
+ncaa-sync-reports
+backups
+postgres-backups
+postgresql-backups
+*.backup
+*.dump
+*.sql
+*.sqlite
+*.sqlite3

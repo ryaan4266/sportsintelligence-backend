@@ -33,6 +33,42 @@ def test_database_url_is_required_outside_development(monkeypatch: pytest.Monkey
         _ = settings.database_url
 
 
+def test_database_pool_configuration_uses_bounded_environment_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_POOL_SIZE", "3")
+    monkeypatch.setenv("DATABASE_MAX_OVERFLOW", "2")
+    monkeypatch.setenv("DATABASE_POOL_TIMEOUT_SECONDS", "12.5")
+    monkeypatch.setenv("DATABASE_POOL_RECYCLE_SECONDS", "900")
+
+    settings = Settings()
+
+    assert settings.database_pool_size == 3
+    assert settings.database_max_overflow == 2
+    assert settings.database_pool_timeout_seconds == 12.5
+    assert settings.database_pool_recycle_seconds == 900
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("DATABASE_POOL_SIZE", "0"),
+        ("DATABASE_MAX_OVERFLOW", "21"),
+        ("DATABASE_POOL_TIMEOUT_SECONDS", "0"),
+        ("DATABASE_POOL_RECYCLE_SECONDS", "59"),
+    ],
+)
+def test_database_pool_configuration_rejects_out_of_range_values(
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    value: str,
+) -> None:
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValueError, match=name):
+        Settings()
+
+
 def test_jwt_configuration_uses_environment_values(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("JWT_SECRET_KEY", "test-only-secret-that-is-long-enough")
     monkeypatch.setenv("JWT_ALGORITHM", "HS256")

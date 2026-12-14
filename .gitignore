@@ -34,6 +34,16 @@ wheels/
 ncaa-response-captures/
 ncaa-sync-reports/
 
+# Private database exports and backups
+backups/
+postgres-backups/
+postgresql-backups/
+*.backup
+*.dump
+*.sql
+*.sqlite
+*.sqlite3
+
 # Tool caches
 .pytest_cache/
 .coverage

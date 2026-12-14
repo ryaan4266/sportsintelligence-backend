@@ -58,6 +58,30 @@ class Settings:
             "FRONTEND_URL",
             "http://localhost:5173",
         )
+        self.database_pool_size = _bounded_int_setting(
+            "DATABASE_POOL_SIZE",
+            2,
+            minimum=1,
+            maximum=20,
+        )
+        self.database_max_overflow = _bounded_int_setting(
+            "DATABASE_MAX_OVERFLOW",
+            1,
+            minimum=0,
+            maximum=20,
+        )
+        self.database_pool_timeout_seconds = _bounded_float_setting(
+            "DATABASE_POOL_TIMEOUT_SECONDS",
+            30.0,
+            minimum=1.0,
+            maximum=120.0,
+        )
+        self.database_pool_recycle_seconds = _bounded_int_setting(
+            "DATABASE_POOL_RECYCLE_SECONDS",
+            1_800,
+            minimum=60,
+            maximum=86_400,
+        )
         jwt_secret_key = os.getenv("JWT_SECRET_KEY", "").strip()
         if jwt_secret_key and len(jwt_secret_key) < 32:
             raise ValueError("JWT_SECRET_KEY must be at least 32 characters")
