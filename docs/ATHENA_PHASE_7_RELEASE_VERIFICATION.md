@@ -4,8 +4,8 @@ Verified on 2026-12-13 (America/Toronto). Phase 7 is ready for deployment planni
 
 ## Scope and environment
 
-- Backend branch/start: `codex/ncaa-hidden-gems-backend` at `dc1bcbb3657c0608dba19674e04ae16a44dfbe4b`
-- Frontend branch/start: `codex/ncaa-hidden-gems-frontend` at `5750cca0b2518412b759048f31ee3cee2b7509b2`
+- Backend starting commit: `dc1bcbb3657c0608dba19674e04ae16a44dfbe4b`
+- Frontend starting commit: `5750cca0b2518412b759048f31ee3cee2b7509b2`
 - Python 3.12.5; Node 24.16.0; npm 11.13.0
 - Local PostgreSQL database: `athena_sports`; Alembic: `20261210_07`
 - Backend startup: activate `.venv`, set `DATABASE_URL` and a unique 32+ character `JWT_SECRET_KEY`, then run `uvicorn app.main:app --reload`

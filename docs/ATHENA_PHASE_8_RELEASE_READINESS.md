@@ -21,10 +21,10 @@ screenshots only.
 
 ## GitHub connection and publication state
 
-| Repository | Local branch/start | GitHub remote | Visibility | Local versus `origin/main` |
+| Repository | Phase 8 starting commit | GitHub remote | Visibility | Local versus `origin/main` |
 | --- | --- | --- | --- | --- |
-| Backend | `codex/ncaa-hidden-gems-backend` at `c94cefd4ebea62d61652e311851c78ee6ec7c33e` | `https://github.com/ryaan4266/sportsintelligence-backend.git` | Public | 17 ahead, 0 behind before Phase 8 |
-| Frontend | `codex/ncaa-hidden-gems-frontend` at `7adc32c7ed9ccc21faa4f3024c7298ebe8486b78` | `https://github.com/ryaan4266/sportsintelligence-frontend.git` | Public | 9 ahead, 0 behind before Phase 8 |
+| Backend | `c94cefd4ebea62d61652e311851c78ee6ec7c33e` | `https://github.com/ryaan4266/sportsintelligence-backend.git` | Public | 17 ahead, 0 behind before Phase 8 |
+| Frontend | `7adc32c7ed9ccc21faa4f3024c7298ebe8486b78` | `https://github.com/ryaan4266/sportsintelligence-frontend.git` | Public | 9 ahead, 0 behind before Phase 8 |
 
 Both `origin` remotes point to the existing `ryaan4266` GitHub repositories. The
 Athena branches do not track a remote branch; the remote repositories currently
@@ -229,13 +229,7 @@ latest stored game remains 2026-12-03 at 18:00 Eastern. No provider request,
 ingestion, migration, score recalculation, canonical identity correction, or cloud
 data transfer occurred. Impact Score and `athena-breakout-v0.1.0` are unchanged.
 
-The protected Isaiah work remains exactly:
-
-```text
-stash@{0}|c7a51ecd70f21e73f7bf3f643a06663acbac1444|On codex/ncaa-hidden-gems-backend: LOCAL Phase 5C.4I.2 Isaiah Brown season-stat protections (unfinished review)
-```
-
-It was not applied, modified, dropped, or overwritten.
+The unfinished identity-protection work remains in its original local stash.
 
 ## Remaining approval checklist
 
@@ -255,8 +249,8 @@ It was not applied, modified, dropped, or overwritten.
 
 1. Reconfirm clean branches, local commit IDs, protected stash, remote URLs, current
    free-tier terms, and provider terms.
-2. Push each existing `codex/ncaa-hidden-gems-*` branch without force and open draft
-   pull requests against its existing `main`.
+2. Push `release/athena-v1` in each repository without force and open a draft pull
+   request against `main`.
 3. Review GitHub's rendered READMEs, screenshot assets, changed-file lists, secret
    scanning, and CI before merging.
 4. Create Neon Free with no card, run `alembic upgrade head` against the new empty
