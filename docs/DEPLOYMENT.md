@@ -54,34 +54,63 @@ The measured application fits the candidate memory/storage limits with useful
 headroom. Render's approximately 0.1 CPU and combined service wakeups will make cold
 responses slower than the local measurements.
 
-## Separate demonstration database
+## Local demonstration database and Breakout smoke test
 
-Never upload the local `athena_sports` database wholesale. It contains a pre-existing
-user, operational history, private identity metadata, and data that was not prepared
-as a public deployment artifact.
+Breakout verifies games and player statistics against their sync runs and uses
+external identity links to verify athletes. The demo copy preserves those links and
+their original verification timestamps alongside NCAA display data. It copies only
+referenced provenance rows, replaces provider player IDs with demo aliases, removes
+auxiliary provider source IDs and athlete birth dates, and strips operator audit details.
+User accounts, watchlists, legacy application data, sync discrepancies, raw provider
+responses, captures, and backups stay outside the copy.
 
-After explicit approval:
+Run these commands from the backend repository with its virtual environment installed.
+Use your local PostgreSQL role and credential configuration. Keep `DATABASE_URL` on
+the local source `athena_sports`, using the repository's `.env` or local default. Use
+an `athena_demo_*` database you create specifically for this test. The following
+example pins the destination to loopback and uses one exact scratch database name.
+Continue only if creation succeeds.
 
-1. Create a new empty Neon project without a payment method.
-2. Copy its **pooled, TLS-required** connection string into the backend's secret
-   `DATABASE_URL`; never commit it.
-3. Run `python -m alembic upgrade head` once as an explicit release operation.
-4. Verify `python -m alembic current` reports `20261210_07`.
-5. Import only a separately reviewed, user-free demonstration dataset. Keep provider
-   captures, external identity mappings, sync audits/discrepancies, raw responses,
-   local users, password hashes, and backups out of the transfer.
-6. Preserve the full approved scoring population. If a smaller cohort is used,
-   recompute and relabel cohort-relative scores rather than presenting original scores
-   as if their population were unchanged.
-7. Validate foreign keys, row counts, null semantics, score versions, latest stored
-   game metadata, and representative API responses before enabling registration.
-8. Create no scheduled ingestion task. A future data refresh remains an explicit
-   authorized operator workflow.
+```bash
+env -u PGSERVICE -u PGHOSTADDR createdb --host=127.0.0.1 --port=5432 athena_demo_breakout_smoke
+```
 
-The recommended display-only table set is limited to seasons, conferences, teams,
-team seasons, athletes, roster memberships, games, player-game/season statistics, and
-AP poll snapshots/rankings. Confirm the application contract against the exact export
-before transferring anything.
+Set the destination URL without embedding credentials. The first command below runs
+Alembic only on the empty demo database. `prepare_ncaa_demo` requires both databases
+at revision `20261210_07` and reads the source in a read-only transaction.
+
+```bash
+export ATHENA_DEMO_DATABASE_URL='postgresql://127.0.0.1:5432/athena_demo_breakout_smoke'
+env -u PGSERVICE -u PGHOSTADDR DATABASE_URL="$ATHENA_DEMO_DATABASE_URL" \
+  .venv/bin/python -m alembic upgrade 20261210_07 &&
+env -u PGSERVICE -u PGHOSTADDR .venv/bin/python -m scripts.prepare_ncaa_demo \
+  --season 2027 --evaluation-cutoff 2026-12-13
+```
+
+The command compares a populated Breakout result on the demo database with the
+source result at the same fixed evaluation cutoff. Use that cutoff to reproduce the
+test with the stored games. A public request evaluated at a later date can have a
+different cohort as those games age out of the model's evaluation windows.
+
+The local smoke copy contained 8,102 games, 167,557 player-game rows, and 75
+referenced sync runs. For season 2027 at the December 13, 2026 UTC cutoff, both
+databases scored 752 athletes and returned identical first-page results and input
+fingerprints. The regular API returned HTTP 200 with an empty cohort at the
+December 18 UTC cutoff. The latest stored game was December 3, 2026, outside
+the model's freshness window for that later evaluation.
+
+After reviewing the result, drop only the scratch database created in this example.
+This permanently removes the local demo copy.
+
+```bash
+env -u PGSERVICE -u PGHOSTADDR dropdb --host=127.0.0.1 --port=5432 athena_demo_breakout_smoke
+unset ATHENA_DEMO_DATABASE_URL
+```
+
+The local test authorizes local preparation only. Cloud hosting and dataset transfer
+require separate approval, including review of the exact user-free export for
+provider compliance. Validate the reference links, scoring cohort, and populated
+Breakout response for that approved export before enabling public registration.
 
 ## Backend configuration
 
@@ -131,9 +160,11 @@ Build output: dist
 Environment: VITE_API_BASE_URL=https://<approved-backend-host>
 ```
 
-`public/_redirects` preserves BrowserRouter deep links, and `public/_headers` carries
-baseline security headers. Use static assets only; do not add Pages Functions. Set
-the backend's exact `FRONTEND_URL` to the final Cloudflare HTTPS origin.
+Cloudflare Pages serves existing assets directly and uses its native SPA fallback
+for BrowserRouter deep links. Keep `dist/` free of a catch-all rewrite and a
+top-level `404.html`. `public/_headers` supplies baseline browser security headers.
+Use static assets only and set the backend's exact `FRONTEND_URL` to the final
+Cloudflare HTTPS origin. [Cloudflare Pages SPA rendering](https://developers.cloudflare.com/pages/configuration/serving-pages/#single-page-application-spa-rendering)
 
 After both URLs are final, consider a hostname-specific Content Security Policy.
 Adding a guessed CSP before the backend hostname is approved risks breaking API
@@ -164,9 +195,10 @@ never add `--volumes` unless permanent deletion is explicitly authorized.
 4. Review pull requests and merge them into each existing `main`.
 5. Create Cloudflare, Render, and Neon free services with no payment method.
 6. Run migrations against the new empty demonstration database.
-7. Separately approve and transfer the sanitized dataset.
-8. Verify URLs, CORS, HTTPS, registration, account isolation, watchlist persistence,
-   freshness wording, and model-version labels.
+7. Separately approve and transfer the exact sanitized dataset after its local
+   Breakout smoke test passes.
+8. Verify asset delivery, SPA deep links, URLs, CORS, HTTPS, registration, account
+   isolation, watchlist persistence, freshness wording, and model-version labels.
 9. Add repository descriptions, topics, cross-links, and the live demo URL.
 
 ## Troubleshooting
@@ -176,7 +208,9 @@ never add `--volumes` unless permanent deletion is explicitly authorized.
   8000 locally.
 - **Database wakeup/connection failure:** use Neon's pooled TLS URL and check `/ready`.
   Pre-ping discards stale pooled connections.
-- **Deep-link 404:** confirm `_redirects` is present in the built `dist` directory.
+- **Deep-link 404 or JavaScript loads as HTML:** verify `dist/index.html`, check
+  that its generated JavaScript and CSS assets are served at their own URLs, and
+  confirm no root `404.html` or catch-all rewrite overrides Pages' native fallback.
 - **First request is slow:** both Render and Neon may be waking; do not present the
   demo as an always-on production service.
 - **Quota reached:** leave the service suspended. Do not add a payment method or

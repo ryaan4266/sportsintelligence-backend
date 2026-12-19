@@ -1,9 +1,8 @@
 # Athena Phase 8 release readiness
 
-Verified on 2026-12-13 (America/Toronto). Athena is prepared for publication
-approval; it has not been pushed or deployed. No GitHub setting, cloud resource,
-payment method, provider API, NCAA record, migration, athlete identity, Impact
-formula, Breakout formula, or protected stash was changed.
+This ledger records the 2026-12-13 Phase 8 checkpoint (America/Toronto) and the
+follow-up deployment preparation for the draft pull requests. The original
+verification results below describe the Phase 8 checkpoint.
 
 ## Decision
 
@@ -87,10 +86,13 @@ distributed. The provider's [About page](https://www.collegebasketballdata.com/a
 likewise describes the service as unofficial and not NCAA-affiliated. These terms do
 not grant rights to NCAA/team marks, player photographs, or likenesses.
 
-Do not upload the local `athena_sports` database. A cloud demonstration requires a
-separate, reviewed, user-free export that preserves the approved scoring population
-and excludes provider captures, external identity mappings, operational audit data,
-local accounts, password hashes, and backups.
+A cloud demonstration requires a separately approved user-free export that
+preserves the scoring cohort and the verification links Breakout uses to validate
+games and athletes. The local smoke workflow keeps only referenced provenance and
+replaces provider player IDs with demo aliases. It excludes source player IDs,
+athlete birth dates, operator audit details, provider captures, discrepancies,
+local accounts, password hashes, and backups. The local source database stays in
+place. [Demo database and smoke test](DEPLOYMENT.md#local-demonstration-database-and-breakout-smoke-test)
 
 ## Measured application requirements
 
@@ -155,7 +157,8 @@ Backend:
 Frontend:
 
 - a public HTTPS API origin can be supplied at build time without exposing a secret;
-- `_redirects` preserves React Router deep links on Cloudflare Pages;
+- Cloudflare Pages' native SPA fallback preserves React Router deep links and
+  serves matching Vite assets directly;
 - `_headers` adds MIME-sniffing, referrer, framing, and permissions-policy headers;
 - environment variants are ignored except the placeholder `.env.example`;
 - the production dependency lock was refreshed to patched Axios, React Router,
@@ -182,7 +185,7 @@ identity behavior, Impact Score, or Breakout Score was changed.
   Impact evidence, Breakout evidence, comparison, and a private watchlist. The
   disposable account and saved row used for capture were removed afterward.
 
-## Verification evidence
+## Phase 8 verification evidence
 
 | Gate | Result |
 | --- | --- |
@@ -194,7 +197,7 @@ identity behavior, Impact Score, or Breakout Score was changed.
 | Frontend complete suite | 60 passed |
 | Frontend production build | Passed, 790 modules |
 | Live npm registry audit | 0 vulnerabilities |
-| Frontend static-host artifacts | `_redirects`, `_headers`, and absolute API origin verified in `dist` |
+| Frontend static-host artifacts | `_headers` and absolute API origin verified in `dist`. The original catch-all rewrite has since been replaced by Pages' native fallback. |
 | Backend production image | Built; SHA-256 `71434771a838b5e7817af22f89a102608de23ef4fbbaa695364c366c9fccf2cb` |
 | Frontend production image | Built; SHA-256 `bd1a0c35b82dfa4936752052d6a5fc9e05b4fdc212396d407599acc0bb2cfa75` |
 | Git whitespace checks | Passed in both repositories |
@@ -258,16 +261,16 @@ It was not applied, modified, dropped, or overwritten.
    scanning, and CI before merging.
 4. Create Neon Free with no card, run `alembic upgrade head` against the new empty
    database, and verify revision `20261210_07`.
-5. Separately review and import only the authorized user-free demonstration dataset;
-   validate counts, foreign keys, null semantics, score versions, and representative
-   API responses.
+5. Run the local Breakout smoke test against the sanitized demo copy. After separate
+   approval, import the reviewed user-free dataset and validate counts, foreign keys,
+   null semantics, score versions, and representative API responses.
 6. Create the Render Free service from the approved backend commit, configure secrets
    privately, use one worker, and set `/ready` as the health path.
 7. Create Cloudflare Pages from the approved frontend commit with the final HTTPS API
-   origin; set the backend `FRONTEND_URL` to the exact Pages origin.
-8. Verify HTTPS, CORS, readiness, freshness wording, registration/login, session
-   restoration, account isolation, profiles, comparison, Breakout Discovery,
-   watchlist persistence, mobile layouts, and cold-start behavior.
+   origin and its native SPA fallback. Set `FRONTEND_URL` to the exact Pages origin.
+8. Verify asset delivery, SPA deep links, HTTPS, CORS, readiness, freshness wording,
+   registration/login, session restoration, account isolation, profiles, comparison,
+   Breakout Discovery, watchlist persistence, mobile layouts, and cold-start behavior.
 9. Add repository descriptions, topics, reciprocal links, and the verified live URL.
    Leave the service suspended if a free quota is reached; do not add billing.
 
