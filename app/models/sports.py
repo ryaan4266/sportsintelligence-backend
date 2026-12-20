@@ -10,6 +10,7 @@ from sqlalchemy import (
     Numeric,
     String,
     UniqueConstraint,
+    false,
     true,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -36,6 +37,9 @@ class Team(Base):
     division: Mapped[str] = mapped_column(String(50), nullable=False)
     provider: Mapped[str | None] = mapped_column(String(50), nullable=True)
     external_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    roster_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     players: Mapped[list[Player]] = relationship(back_populates="team")
     home_games: Mapped[list[Game]] = relationship(
@@ -47,6 +51,19 @@ class Team(Base):
         foreign_keys="Game.away_team_id",
     )
 
+    @property
+    def roster_status(self) -> str:
+        return "verified" if self.roster_verified_at is not None else "unverified"
+
+    @property
+    def roster_note(self) -> str:
+        if self.roster_verified_at is not None:
+            return "Current roster verified from a complete provider snapshot."
+        return (
+            "Current roster unavailable; catalog team associations may be "
+            "historical or unverified."
+        )
+
 
 class Player(Base):
     __tablename__ = "players"
@@ -56,6 +73,10 @@ class Player(Base):
             "(provider IS NULL AND external_id IS NULL) OR "
             "(provider IS NOT NULL AND external_id IS NOT NULL)",
             name="ck_players_provider_external_id_pair",
+        ),
+        CheckConstraint(
+            "activity_status IN ('verified_active', 'verified_inactive', 'unverified')",
+            name="ck_players_activity_status",
         ),
     )
 
@@ -72,11 +93,31 @@ class Player(Base):
         default=True,
         server_default=true(),
     )
+    # `is_active` remains for compatibility. New code should use this explicit
+    # three-state value so an unverified catalog record is not called retired.
+    activity_status: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+        default="unverified",
+        server_default="unverified",
+    )
     provider: Mapped[str | None] = mapped_column(String(50), nullable=True)
     external_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     team: Mapped[Team | None] = relationship(back_populates="players")
     stats: Mapped[list[PlayerGameStat]] = relationship(back_populates="player")
+
+    @property
+    def team_affiliation_status(self) -> str:
+        if self.team_id is None:
+            return "unaffiliated_or_unknown"
+        if (
+            self.activity_status == "verified_active"
+            and self.team is not None
+            and self.team.roster_verified_at is not None
+        ):
+            return "verified_current"
+        return "historical_or_unverified"
 
 
 class Game(Base):
@@ -103,6 +144,10 @@ class Game(Base):
             "(provider IS NOT NULL AND external_id IS NOT NULL)",
             name="ck_games_provider_external_id_pair",
         ),
+        CheckConstraint(
+            "period IS NULL OR period >= 0",
+            name="ck_games_period_non_negative",
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -114,6 +159,16 @@ class Game(Base):
         DateTime(timezone=True), nullable=False, index=True
     )
     status: Mapped[str] = mapped_column(String(30), nullable=False)
+    period: Mapped[int | None] = mapped_column(nullable=True)
+    clock: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    is_postponed: Mapped[bool] = mapped_column(
+        nullable=False,
+        default=False,
+        server_default=false(),
+    )
+    provider_updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     provider: Mapped[str | None] = mapped_column(String(50), nullable=True)
     external_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
 

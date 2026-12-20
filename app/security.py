@@ -45,7 +45,7 @@ def decode_access_token(token: str) -> int:
             token,
             settings.jwt_secret_key,
             algorithms=[settings.jwt_algorithm],
-            options={"require": ["sub", "exp"]},
+            options={"require": ["sub", "iat", "exp"]},
         )
         subject = payload["sub"]
         if not isinstance(subject, str) or not subject.isdecimal():

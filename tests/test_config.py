@@ -33,68 +33,40 @@ def test_database_url_is_required_outside_development(monkeypatch: pytest.Monkey
         _ = settings.database_url
 
 
-def test_live_game_limits_are_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("LIVE_GAME_MAX_ACTIVE_GAMES", "12")
-    monkeypatch.setenv("LIVE_GAME_MAX_CLIENTS_PER_GAME", "34")
-    monkeypatch.setenv("LIVE_GAME_SEND_TIMEOUT_SECONDS", "0.25")
-
-    settings = Settings()
-
-    assert settings.live_game_max_active_games == 12
-    assert settings.live_game_max_clients_per_game == 34
-    assert settings.live_game_send_timeout_seconds == 0.25
-
-
-def test_ai_configuration_is_optional(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-
-    settings = Settings()
-
-    assert settings.openai_api_key is None
-
-
-def test_ai_configuration_uses_environment_values(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    monkeypatch.setenv("OPENAI_MODEL", "test-model")
-    monkeypatch.setenv("AI_REQUEST_TIMEOUT_SECONDS", "2.5")
-    monkeypatch.setenv("AI_MAX_OUTPUT_TOKENS", "750")
-    monkeypatch.setenv("AI_MAX_CONCURRENT_REQUESTS", "3")
-
-    settings = Settings()
-
-    assert settings.openai_api_key == "test-key"
-    assert settings.openai_model == "test-model"
-    assert settings.ai_request_timeout_seconds == 2.5
-    assert settings.ai_max_output_tokens == 750
-    assert settings.ai_max_concurrent_requests == 3
-
-
-def test_nba_provider_configuration_is_optional_until_sync(
+def test_database_pool_configuration_uses_bounded_environment_values(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("BALLDONTLIE_API_KEY", raising=False)
+    monkeypatch.setenv("DATABASE_POOL_SIZE", "3")
+    monkeypatch.setenv("DATABASE_MAX_OVERFLOW", "2")
+    monkeypatch.setenv("DATABASE_POOL_TIMEOUT_SECONDS", "12.5")
+    monkeypatch.setenv("DATABASE_POOL_RECYCLE_SECONDS", "900")
 
     settings = Settings()
 
-    assert settings.nba_data_provider == "balldontlie"
-    assert settings.balldontlie_api_key is None
-    assert settings.balldontlie_base_url == "https://api.balldontlie.io"
+    assert settings.database_pool_size == 3
+    assert settings.database_max_overflow == 2
+    assert settings.database_pool_timeout_seconds == 12.5
+    assert settings.database_pool_recycle_seconds == 900
 
 
-def test_nba_provider_configuration_uses_environment_values(
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("DATABASE_POOL_SIZE", "0"),
+        ("DATABASE_MAX_OVERFLOW", "21"),
+        ("DATABASE_POOL_TIMEOUT_SECONDS", "0"),
+        ("DATABASE_POOL_RECYCLE_SECONDS", "59"),
+    ],
+)
+def test_database_pool_configuration_rejects_out_of_range_values(
     monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    value: str,
 ) -> None:
-    monkeypatch.setenv("NBA_DATA_PROVIDER", "BALLDONTLIE")
-    monkeypatch.setenv("BALLDONTLIE_API_KEY", "test-provider-key")
-    monkeypatch.setenv("BALLDONTLIE_BASE_URL", "https://provider.example.test/")
-    monkeypatch.setenv("NBA_API_TIMEOUT_SECONDS", "2.5")
+    monkeypatch.setenv(name, value)
 
-    settings = Settings()
-
-    assert settings.nba_data_provider == "balldontlie"
-    assert settings.balldontlie_api_key == "test-provider-key"
-    assert settings.balldontlie_base_url == "https://provider.example.test"
-    assert settings.nba_api_timeout_seconds == 2.5
+    with pytest.raises(ValueError, match=name):
+        Settings()
 
 
 def test_jwt_configuration_uses_environment_values(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -107,6 +79,36 @@ def test_jwt_configuration_uses_environment_values(monkeypatch: pytest.MonkeyPat
     assert settings.jwt_secret_key == "test-only-secret-that-is-long-enough"
     assert settings.jwt_algorithm == "HS256"
     assert settings.jwt_access_token_expire_minutes == 45
+
+
+def test_frontend_origin_is_normalized(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FRONTEND_URL", "https://app.example.test/")
+
+    settings = Settings()
+
+    assert settings.frontend_url == "https://app.example.test"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "*",
+        "app.example.test",
+        "ftp://app.example.test",
+        "https://user:password@app.example.test",
+        "https://app.example.test/path",
+        "https://app.example.test?mode=test",
+        "https://app.example.test#fragment",
+    ],
+)
+def test_frontend_origin_rejects_unsafe_or_non_origin_values(
+    monkeypatch: pytest.MonkeyPatch,
+    value: str,
+) -> None:
+    monkeypatch.setenv("FRONTEND_URL", value)
+
+    with pytest.raises(ValueError, match="FRONTEND_URL"):
+        Settings()
 
 
 def test_jwt_secret_is_required_outside_development(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -132,25 +134,6 @@ def test_jwt_secret_rejects_short_configured_value(monkeypatch: pytest.MonkeyPat
     ],
 )
 def test_jwt_configuration_rejects_invalid_values(
-    monkeypatch: pytest.MonkeyPatch,
-    name: str,
-    value: str,
-) -> None:
-    monkeypatch.setenv(name, value)
-
-    with pytest.raises(ValueError, match=name):
-        Settings()
-
-
-@pytest.mark.parametrize(
-    ("name", "value"),
-    [
-        ("AI_REQUEST_TIMEOUT_SECONDS", "0"),
-        ("AI_MAX_OUTPUT_TOKENS", "99"),
-        ("AI_MAX_CONCURRENT_REQUESTS", "0"),
-    ],
-)
-def test_ai_configuration_rejects_out_of_range_values(
     monkeypatch: pytest.MonkeyPatch,
     name: str,
     value: str,

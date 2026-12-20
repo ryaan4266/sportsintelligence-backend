@@ -1,436 +1,141 @@
-# Athena Sports Intelligence Backend
+# Athena Hidden Gems API
 
-Athena Sports Intelligence Backend is the Phase 1 API foundation for the Athena Sports Intelligence project. This backend currently provides a clean FastAPI application structure, PostgreSQL database setup, environment configuration, CORS configuration, and a health check endpoint.
+Athena Hidden Gems is an NCAA men's basketball scouting application that combines
+stored game data, transparent statistical models, player comparison, and private
+watchlists. This repository contains the FastAPI application, PostgreSQL schema,
+NCAA synchronization tooling, Impact and Breakout calculations, and automated
+backend verification.
 
-The frontend runs separately from this backend.
+The React application lives in
+[`ryaan4266/sportsintelligence-frontend`](https://github.com/ryaan4266/sportsintelligence-frontend).
 
-## Tech Stack
+## What Athena solves
 
-- Python
-- FastAPI
-- SQLAlchemy
-- Alembic
-- PostgreSQL
-- Pydantic
-- python-dotenv
-- Uvicorn
-- CORS middleware
+Traditional leaderboards favor already-established high scorers. Athena adds
+context: role, efficiency, team quality, sample confidence, recent change, and
+evidence explaining why a player is surfaced. Scores remain analytical signals,
+not probabilities or scouting guarantees.
 
-## Project Structure
+## Implemented capabilities
+
+- JWT registration/login with Argon2 password hashing and owner-isolated watchlists
+- NCAA player directory, profiles, rankings, comparisons, and AP-poll context
+- Versioned seven-component Athena Impact Score
+- Versioned `athena-breakout-v0.1.0` discovery and evidence endpoints
+- Explicit provider capture/replay synchronization with audits and quarantines
+- Same-name and provider/source identity collision protections
+- PostgreSQL migrations, readiness/liveness endpoints, Docker, and CI
+- 344-test Phase 7 backend baseline plus Phase 8 deployment regressions
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI[React + TypeScript] -->|REST / JWT| API[FastAPI routes]
+    API --> AUTH[Authentication + watchlists]
+    API --> ANALYTICS[Impact + Breakout services]
+    AUTH --> ORM[SQLAlchemy]
+    ANALYTICS --> ORM
+    ORM --> DB[(PostgreSQL)]
+    CLI[Explicit NCAA sync CLI] --> CAPTURE[Verified response captures]
+    CAPTURE --> RECONCILE[Identity + coverage reconciliation]
+    RECONCILE --> DB
+```
+
+See [the architecture guide](docs/ARCHITECTURE.md) for trust boundaries, data
+flows, scoring layers, and deployment tradeoffs.
+
+## Methodology and evidence
+
+- [Impact Score methodology](docs/NCAA_IMPACT_SCORING.md)
+- [Breakout v0.1 design](docs/NCAA_PHASE_5D_BREAKOUT_DESIGN.md)
+- [Historical backtest](docs/NCAA_PHASE_5D_BACKTEST_REPORT.md)
+- [Data contract and coverage policy](docs/NCAA_PHASE_5D_DATA_CONTRACT.md)
+
+Breakout evidence is exploratory. The historical evaluation did not establish
+independent predictive superiority over recent scoring, and the product says so.
+Missing statistics remain unavailable rather than being converted to zero.
+
+## Public API surface
+
+The application exposes liveness/readiness, authentication, NCAA discovery,
+rankings, player details/comparisons, breakout discovery/evidence, and authenticated
+watchlists. The synchronization commands are not HTTP routes and never run during
+ordinary startup.
+
+Useful checks:
 
 ```text
-app/
-  main.py              FastAPI app setup, CORS, and route registration
-  config.py            Environment variable loading and app settings
-  database.py          SQLAlchemy engine, session, Base, and get_db dependency
-  models/              SQLAlchemy database models
-    __init__.py
-    sports.py          Team, player, game, and player stat models
-  schemas/             Pydantic request and response schemas
-    __init__.py
-    sports.py          Sports domain schemas
-  queries/             Read query modules
-    __init__.py
-    sports.py          Sports read queries, eager loading, ordering, and not-found behavior
-  routes/              API route modules
-    ai.py               POST /ai/game-analysis
-    __init__.py
-    games.py           GET /games and GET /games/{game_id}
-    health.py          GET /health endpoint
-    players.py         GET /players and GET /players/{player_id}
-    teams.py           GET /teams and GET /teams/{team_id}
-  services/            Future business logic helpers
-    ai_provider.py      Replaceable AI provider adapter
-    ai_service.py       Game-analysis orchestration and local fallback
-    __init__.py
-  providers/nba/       Provider-neutral NBA contract and BALLDONTLIE adapter
-scripts/
-  seed_sports_data.py  Idempotent fictional basketball seed data
-  sync_nba_data.py     Explicit, bounded real-NBA synchronization CLI
-alembic/               Version-controlled database schema migrations
-alembic.ini            Alembic configuration (database URL comes from app settings)
-requirements.txt      Python dependencies for this backend
-.env.example          Example environment variables
-README.md             Local setup instructions
+GET  /health
+GET  /ready
+POST /auth/register
+POST /auth/login
+GET  /auth/me
+GET  /ncaa/rankings
+GET  /ncaa/players
+POST /ncaa/player-comparisons
+GET  /ncaa/breakouts
+GET  /ncaa/watchlist
 ```
 
-## Local Setup
+See [the API guide](docs/NCAA_API.md) for supported parameters and response
+semantics.
 
-### 1. Create a Virtual Environment
+## Local development
 
-From the project root, run:
-
-```bash
-python -m venv venv
-```
-
-Activate it:
+Requirements: Python 3.12, PostgreSQL, and a database created for local use.
 
 ```bash
-source venv/bin/activate
-```
-
-On Windows, use:
-
-```bash
-venv\Scripts\activate
-```
-
-### 2. Install Requirements
-
-```bash
-pip install -r requirements.txt
-```
-
-### 3. Create Your Environment File
-
-Copy the example environment file:
-
-```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 cp .env.example .env
-```
-
-Open `.env` and update the values if needed:
-
-```env
-APP_ENV=development
-DATABASE_URL=postgresql://<user>:<password>@localhost:5432/athena_sports
-FRONTEND_URL=http://localhost:5173
-NBA_DATA_PROVIDER=balldontlie
-BALLDONTLIE_API_KEY=
-BALLDONTLIE_BASE_URL=https://api.balldontlie.io
-NBA_API_TIMEOUT_SECONDS=10.0
-```
-
-Do not commit private database credentials.
-
-### 4. Prepare PostgreSQL
-
-Make sure PostgreSQL is running locally and create a database named:
-
-```text
-athena_sports
-```
-
-The default local connection string expects:
-
-```text
-postgresql://localhost:5432/athena_sports
-```
-
-Update `DATABASE_URL` in `.env` if your PostgreSQL username, password, host, port, or
-database name is different.
-
-### 5. Apply Database Migrations
-
-Schema evolution is an explicit operational step. Alembic reads the same
-`DATABASE_URL` used by the application; credentials are not stored in
-`alembic.ini`.
-
-```bash
-alembic upgrade head
-```
-
-Useful inspection commands are:
-
-```bash
-alembic current
-alembic history
-```
-
-The API does not run migrations or create tables on startup.
-
-### 6. Seed Sports Data (Optional)
-
-After migrations have created the schema, the idempotent seed command inserts or
-updates the fictional development data. It does not create, drop, or migrate tables.
-
-```bash
-python -m scripts.seed_sports_data
-```
-
-### 7. Run the Server
-
-```bash
+# Set DATABASE_URL and a local JWT secret in .env.
+python -m alembic upgrade head
 uvicorn app.main:app --reload
 ```
 
-The backend should start at:
+Normal startup does not migrate, seed, ingest, or contact a provider. A provider key
+is needed only for separately authorized synchronization commands.
 
-```text
-http://127.0.0.1:8000
-```
-
-### 8. Test the Health Endpoint
-
-Visit this URL in your browser:
-
-```text
-http://127.0.0.1:8000/health
-```
-
-Or test it with curl:
+## Verification
 
 ```bash
-curl http://127.0.0.1:8000/health
+.venv/bin/python -m pytest -q
+.venv/bin/python -m compileall -q app alembic scripts tests
+.venv/bin/alembic check
+.venv/bin/python -m pip check
+git diff --check
 ```
 
-Expected response:
+CI repeats dependency, compilation, migration, model-alignment, and test checks
+against an isolated PostgreSQL service.
 
-```json
-{
-  "status": "ok",
-  "service": "Athena Sports Intelligence API"
-}
-```
+## Deployment preparation
 
-The read API includes:
+The container runs as a non-root user, honors the host-provided `PORT`, exposes
+`/health` and database-backed `/ready`, and uses bounded connection-pool settings.
+Production requires explicit `DATABASE_URL`, `FRONTEND_URL`, and a unique
+`JWT_SECRET_KEY` of at least 32 characters.
 
-```text
-GET /teams
-GET /teams/{team_id}
-GET /players
-GET /players/{player_id}
-GET /games
-GET /games/{game_id}
-```
+The measured local database is 71 MB, but it contains development state and must
+not be uploaded wholesale. Follow [the deployment guide](docs/DEPLOYMENT.md) to
+create an empty, separately authorized demonstration database and import only an
+approved, user-free dataset.
 
-The AI analyst API includes:
+## Data and licensing
 
-```text
-POST /ai/game-analysis
-```
+No raw provider captures, database exports, credentials, or user records belong in
+this repository. Source code and third-party sports data have separate rights. Read
+[the data notice](DATA_NOTICE.md) before publishing or deploying.
 
-It accepts a structured score, recent events, team statistics, and player statistics.
-When `OPENAI_API_KEY` is unset—or the configured provider fails—the same endpoint
-returns a deterministic, statistics-aware local analysis. Provider failures are not
-exposed to API clients.
+No open-source license has been granted yet; absent an explicit license, the source
+remains all rights reserved. Choosing a code license is a publication approval step.
 
-The authentication API includes:
+## Known limitations
 
-```text
-POST /auth/register
-POST /auth/login
-GET /auth/me
-```
-
-Passwords are stored as salted Argon2id hashes. Login returns an expiring HS256 JWT
-access token for use as `Authorization: Bearer <token>`. Configure a random
-`JWT_SECRET_KEY` of at least 32 characters outside development; see `.env.example`
-for all JWT settings. Development generates an ephemeral process-local secret when
-none is configured.
-
-Before production deployment, place the API behind the project's authentication and
-API-gateway controls. The gateway must enforce request-body limits and per-client rate
-limits; those deployment concerns are intentionally outside this backend phase.
-
-### 9. Run Tests
-
-```bash
-pytest
-```
-
-## Database Migration Workflow
-
-The normal setup sequence is: create a PostgreSQL database, configure
-`DATABASE_URL`, run `alembic upgrade head`, optionally seed data, and start FastAPI.
-
-After changing an ORM model, create a candidate revision from the project root:
-
-```bash
-alembic revision --autogenerate -m "describe the schema change"
-```
-
-Autogenerate is a starting point, not an approval step. Review the generated upgrade
-and downgrade operations, names, types, constraints, indexes, defaults, data impact,
-and operation order before running or committing the revision. Test both directions
-against a disposable database. Use `alembic downgrade <previous_revision>` only after
-reviewing the revision's data-loss implications; downgrading the baseline to `base`
-drops all Athena tables.
-
-### Safely adopt an existing development database
-
-The baseline revision creates the complete current schema: `teams`, `players`,
-`games`, `player_game_stats`, and `users`. It must not be upgraded normally onto an
-unversioned database where those tables already exist, because creation would fail.
-
-For a local database previously created with `Base.metadata.create_all()`, first make
-a backup and point `DATABASE_URL` at that database. Then use Athena's read-only
-comparison command to verify that its schema already matches the current ORM metadata,
-including column types and server defaults:
-
-```bash
-python -m scripts.verify_database_schema
-```
-
-Only when that command reports
-`Database schema matches the current Athena ORM metadata.` and you have confirmed all
-five application tables, constraints, and indexes are present should you adopt the
-existing schema without running DDL:
-
-```bash
-alembic stamp head
-alembic current
-alembic check
-```
-
-`stamp` records the revision only; it does not inspect, create, or repair schema. Do
-not stamp if the comparison reports differences, if `users` is missing, or if the
-database is only partially initialized. (`alembic check` itself requires a versioned,
-up-to-date database, so it is intentionally run only after adoption.) In that case,
-stop and review the differences or migrate into a fresh database rather than guessing.
-A fresh empty database always uses `alembic upgrade head`, never `stamp`.
-
-### Index and constraint rationale
-
-The baseline preserves the indexes already justified by Athena's queries:
-
-- `players.team_id` supports team roster loading beyond the players primary key.
-- `games.home_team_id` and `games.away_team_id` support either-side team game filters;
-  the matchup unique constraint cannot efficiently serve both predicates alone.
-- `games.game_date` supports the application's chronological game ordering.
-- `player_game_stats.player_id` and `.game_id` support player histories and game stat
-  loading; the composite uniqueness rule cannot replace both access paths.
-- The unique `users.email` index both enforces one account per normalized email and
-  supports login lookup, so a redundant second email index is intentionally omitted.
-
-Each index speeds its read path at the cost of additional storage and work on writes.
-No additional speculative indexes were added.
-
-## Real NBA Data Synchronization
-
-Athena's first NBA provider is
-[BALLDONTLIE](https://docs.balldontlie.io/). Provider HTTP payloads are parsed and
-normalized behind the `NBAProvider` contract before reaching synchronization or
-database code. The SQLAlchemy models, analytics, REST routes, AI analyst, and frontend
-never consume raw BALLDONTLIE JSON and never need the provider API key.
-
-Configure the backend environment:
-
-```env
-NBA_DATA_PROVIDER=balldontlie
-BALLDONTLIE_API_KEY=<your-backend-only-key>
-BALLDONTLIE_BASE_URL=https://api.balldontlie.io
-NBA_API_TIMEOUT_SECONDS=10.0
-```
-
-The key is optional during application startup and tests. It is required only when a
-sync command constructs the provider client. The standard `players` command uses the
-free-tier `/v1/players` catalog endpoint. BALLDONTLIE currently requires a paid tier
-for player stats; consult its current account-tier documentation before running
-`stats` or `all`.
-
-### Apply the Phase 7B schema
-
-Review revision `20260902_02` and back up a populated database before applying it:
-
-```bash
-alembic current
-alembic history
-alembic upgrade head
-alembic check
-```
-
-The revision adds provider-scoped external identifiers to teams, players, and games.
-Players also gain active-roster state and nullable team/jersey fields so free agents
-and missing jersey values are representable. Local primary keys remain independent
-from provider IDs. The old team/jersey uniqueness rule is removed because historical
-players are retained and NBA jersey numbers are reused. Player stat rows retain their
-game-time team so historical analytics remain correct after trades.
-
-Downgrading `20260902_02` requires every player to have a team and jersey number and
-requires team/jersey pairs to be unique. Review or clean real roster data before such
-a downgrade; never test it against the normal populated database.
-
-### Run controlled synchronization
-
-Teams must exist before the player catalog or games; players and games must exist
-before stats. The `all` command applies that order. Game and stat ranges are inclusive
-and limited to 31 days per invocation, preventing accidental full-history downloads.
-
-```bash
-python -m scripts.sync_nba_data teams
-python -m scripts.sync_nba_data players
-python -m scripts.sync_nba_data games --start-date 2026-01-01 --end-date 2026-01-07
-python -m scripts.sync_nba_data stats --start-date 2026-01-01 --end-date 2026-01-07
-python -m scripts.sync_nba_data all --start-date 2026-01-01 --end-date 2026-01-07
-```
-
-Every command reports created, updated, and skipped counts. Repeating an identical
-sync does not create duplicates. The repository's verified free-tier contract does
-not include a supported team filter for `/v1/players`, so the player command follows
-the complete cursor-paginated catalog without sending undocumented query parameters.
-It logs page and normalized-record progress. A rate-limited request is retried in
-place up to three times, using a valid numeric or HTTP-date `Retry-After` value (up to
-five minutes) and otherwise a bounded 1/2/4-second fallback. Provider retrieval and
-all retry waits finish before database access begins.
-
-The free player-catalog sync preserves `is_active`
-for existing players because `/v1/players` is not an authoritative active-roster
-source; catalog-only new players are conservatively stored inactive, and catalog
-omissions never deactivate anyone. The separately retained active-roster operation
-may mark absent players inactive only after a verified-complete, non-empty snapshot.
-Neither operation deletes historical players. Records whose required team, player, or
-game has not been synced are skipped rather than guessed. Provider retrieval finishes
-before database writes, and each resource operation commits atomically or rolls back.
-
-Malformed provider responses identify the validation layer without printing response
-payloads or headers. Player-record failures include the endpoint, one-based page,
-zero-based record index, safely recoverable external player ID, failing field path,
-and validation reason. Pagination failures identify the metadata field and value type
-while retaining strict cursor and completeness checks. Embedded player-team objects
-only require the optional team ID used by Athena; unrelated historical team metadata
-may be absent or null. Player ID, first name, and last name remain required.
-BALLDONTLIE terminal pages may return `next_cursor` as null or omit it; both stop only
-after every validated record on that page has been added to the in-memory catalog.
-The metadata object and `per_page` remain required, and present non-null cursors must
-still be strict positive integers that have not appeared earlier in the request stream.
-
-BALLDONTLIE's lifecycle states are normalized to Athena values. `final` becomes
-`completed`; scheduled and in-progress states retain those names; postponed, delayed,
-suspended, canceled, and unknown states remain explicit. `abandoned` is conservatively
-stored as `canceled`. If a game has no tip-off timestamp, its provider date is stored
-as midnight UTC. Missing box-score values and no-minutes values are stored as zero
-within Athena's existing stat schema.
-
-### Move from demo data safely
-
-Sync never deletes the fictional seed records. The safest transition is to create a
-new empty PostgreSQL database, run `alembic upgrade head`, and then run a bounded real
-NBA sync. If real data is synced into the existing development database, demo and NBA
-records coexist. Do not infer demo records from names or abbreviations and do not use
-ad-hoc delete commands against a database containing important data.
-
-Existing `/teams`, `/players`, `/games`, game-detail, and analytics routes continue to
-read normalized persisted rows. Team rosters and the player listing show active
-players, while historical players remain available by ID and through stored stats.
-The AI Game Analyst continues to consume Athena request schemas and never calls the NBA
-provider.
-
-The `/ws/games/{game_id}/live` endpoint remains a deterministic simulation. Persisted
-games may now be real NBA games, but provider-backed live WebSocket polling or
-streaming is intentionally not implemented in this phase.
-
-### Provider troubleshooting
-
-- Missing key: set `BALLDONTLIE_API_KEY` in the ignored local `.env` file.
-- HTTP 401/403: verify the key and confirm the account tier can access the requested
-  endpoint. The standard player catalog uses `/v1/players`; player stats may require a
-  paid tier.
-- HTTP 429: Athena honors a valid bounded `Retry-After` value and retries the same
-  page up to three times. Malformed or unusable values use bounded exponential
-  fallback delays. Exhaustion fails without partially persisting the catalog.
-- HTTP 5xx or network outage: retry the bounded command later. The failed resource
-  operation does not commit partial database changes.
-- Skipped records: sync dependencies in order (`teams`, `players`, `games`, `stats`)
-  or use `all`.
-
-## Notes
-
-- This repo is backend-only.
-- The frontend runs separately and should use the backend API URL.
-- `FRONTEND_URL` controls which frontend origin is allowed by CORS.
-- Production and development schema changes are managed explicitly with Alembic;
-  isolated tests may still create disposable SQLite schemas directly.
-- Refresh tokens, advanced authorization, Redis, Docker, and deployment are
-  intentionally not included yet.
+- The stored dataset is not live; API metadata distinguishes the latest stored game
+  from each model's evaluation cutoff.
+- Free hosting will have cold starts and no production SLA or managed backup promise.
+- Athena is a portfolio/research application, not an official NCAA product.
+- No model output should be interpreted as a probability or guaranteed forecast.

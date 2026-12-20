@@ -1,24 +1,12 @@
 import os
 import secrets
 from functools import cached_property
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
 
 load_dotenv()
-
-
-def _bounded_float_setting(
-    name: str,
-    default: float,
-    *,
-    minimum: float,
-    maximum: float,
-) -> float:
-    value = float(os.getenv(name, str(default)))
-    if not minimum <= value <= maximum:
-        raise ValueError(f"{name} must be between {minimum} and {maximum}")
-    return value
 
 
 def _bounded_int_setting(
@@ -34,58 +22,65 @@ def _bounded_int_setting(
     return value
 
 
+def _bounded_float_setting(
+    name: str,
+    default: float,
+    *,
+    minimum: float,
+    maximum: float,
+) -> float:
+    value = float(os.getenv(name, str(default)))
+    if not minimum <= value <= maximum:
+        raise ValueError(f"{name} must be between {minimum} and {maximum}")
+    return value
+
+
+def _origin_setting(name: str, default: str) -> str:
+    value = os.getenv(name, default).strip()
+    parsed = urlsplit(value)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError(f"{name} must be one HTTP(S) origin without a path")
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
 class Settings:
     def __init__(self) -> None:
         self.environment = os.getenv("APP_ENV", "development")
-        self.frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173")
-        openai_api_key = os.getenv("OPENAI_API_KEY", "").strip()
-        self.openai_api_key = openai_api_key or None
-        self.openai_model = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
-        if not self.openai_model:
-            raise ValueError("OPENAI_MODEL must not be empty")
-        self.ai_request_timeout_seconds = _bounded_float_setting(
-            "AI_REQUEST_TIMEOUT_SECONDS",
-            10.0,
-            minimum=0.1,
-            maximum=60.0,
+        self.frontend_url = _origin_setting(
+            "FRONTEND_URL",
+            "http://localhost:5173",
         )
-        self.ai_max_output_tokens = _bounded_int_setting(
-            "AI_MAX_OUTPUT_TOKENS",
-            1_000,
-            minimum=100,
-            maximum=4_096,
-        )
-        self.ai_max_concurrent_requests = _bounded_int_setting(
-            "AI_MAX_CONCURRENT_REQUESTS",
-            8,
+        self.database_pool_size = _bounded_int_setting(
+            "DATABASE_POOL_SIZE",
+            2,
             minimum=1,
-            maximum=100,
+            maximum=20,
         )
-        self.nba_data_provider = (
-            os.getenv("NBA_DATA_PROVIDER", "balldontlie").strip().lower()
+        self.database_max_overflow = _bounded_int_setting(
+            "DATABASE_MAX_OVERFLOW",
+            1,
+            minimum=0,
+            maximum=20,
         )
-        if not self.nba_data_provider:
-            raise ValueError("NBA_DATA_PROVIDER must not be empty")
-        balldontlie_api_key = os.getenv("BALLDONTLIE_API_KEY", "").strip()
-        self.balldontlie_api_key = balldontlie_api_key or None
-        self.balldontlie_base_url = os.getenv(
-            "BALLDONTLIE_BASE_URL",
-            "https://api.balldontlie.io",
-        ).strip().rstrip("/")
-        if not self.balldontlie_base_url:
-            raise ValueError("BALLDONTLIE_BASE_URL must not be empty")
-        self.nba_api_timeout_seconds = _bounded_float_setting(
-            "NBA_API_TIMEOUT_SECONDS",
-            10.0,
-            minimum=0.1,
-            maximum=60.0,
+        self.database_pool_timeout_seconds = _bounded_float_setting(
+            "DATABASE_POOL_TIMEOUT_SECONDS",
+            30.0,
+            minimum=1.0,
+            maximum=120.0,
         )
-        self.live_game_max_active_games = int(os.getenv("LIVE_GAME_MAX_ACTIVE_GAMES", "100"))
-        self.live_game_max_clients_per_game = int(
-            os.getenv("LIVE_GAME_MAX_CLIENTS_PER_GAME", "250")
-        )
-        self.live_game_send_timeout_seconds = float(
-            os.getenv("LIVE_GAME_SEND_TIMEOUT_SECONDS", "1.0")
+        self.database_pool_recycle_seconds = _bounded_int_setting(
+            "DATABASE_POOL_RECYCLE_SECONDS",
+            1_800,
+            minimum=60,
+            maximum=86_400,
         )
         jwt_secret_key = os.getenv("JWT_SECRET_KEY", "").strip()
         if jwt_secret_key and len(jwt_secret_key) < 32:
@@ -104,6 +99,33 @@ class Settings:
             minimum=1,
             maximum=1_440,
         )
+        self.cbbd_base_url = os.getenv(
+            "CBBD_BASE_URL", "https://api.collegebasketballdata.com"
+        ).rstrip("/")
+        self.cbbd_timeout_seconds = _bounded_float_setting(
+            "CBBD_TIMEOUT_SECONDS",
+            30.0,
+            minimum=1.0,
+            maximum=120.0,
+        )
+        self.cbbd_max_requests_per_run = _bounded_int_setting(
+            "CBBD_MAX_REQUESTS_PER_RUN",
+            12,
+            minimum=1,
+            maximum=100,
+        )
+        self.cbbd_quota_reserve = _bounded_int_setting(
+            "CBBD_QUOTA_RESERVE",
+            50,
+            minimum=0,
+            maximum=999,
+        )
+        self.ncaa_sync_min_refresh_minutes = _bounded_int_setting(
+            "NCAA_SYNC_MIN_REFRESH_MINUTES",
+            360,
+            minimum=0,
+            maximum=43_200,
+        )
 
     @cached_property
     def database_url(self) -> str:
@@ -113,5 +135,14 @@ class Settings:
         if self.environment == "development":
             return "postgresql://localhost:5432/athena_sports"
         raise RuntimeError("DATABASE_URL must be set outside development")
+
+    @property
+    def cbbd_api_key(self) -> str:
+        api_key = os.getenv("CBBD_API_KEY", "").strip()
+        if not api_key:
+            raise RuntimeError(
+                "CBBD_API_KEY must be configured for NCAA synchronization"
+            )
+        return api_key
 
 settings = Settings()
