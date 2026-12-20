@@ -12,6 +12,7 @@ from sqlalchemy import event, func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.models import NCAAGame, NCAAPlayerGameStat
 from app.providers.cbbd import CollegeBasketballDataClient
 from app.services.ncaa_breakout import (
@@ -39,6 +40,7 @@ from app.services.ncaa_breakout_discovery import (
 
 UTC = timezone.utc
 CUTOFF = datetime(2026, 11, 20, 23, 59, 59, tzinfo=UTC)
+DEMO_CUTOFF = datetime(2026, 12, 13, 23, 59, 59, 999999, tzinfo=UTC)
 HOME_TEAM_ID = 11
 AWAY_TEAM_ID = 22
 
@@ -159,17 +161,21 @@ def build_pipeline(
     *,
     eligible_athletes: int = 100,
     include_insufficient: bool = True,
+    evaluation_cutoff: datetime = CUTOFF,
 ) -> BreakoutPipelineResult:
+    first_game_date = datetime(2026, 10, 30, tzinfo=UTC) + (
+        evaluation_cutoff.date() - CUTOFF.date()
+    )
     regular_games = tuple(
         _game(
             index + 1,
-            datetime(2026, 10, 30, tzinfo=UTC) + timedelta(days=index),
+            first_game_date + timedelta(days=index),
         )
         for index in range(10)
     )
     quarantined_game = _game(
         11,
-        datetime(2026, 11, 9, tzinfo=UTC),
+        first_game_date + timedelta(days=10),
         quarantined=True,
     )
     rows: list[PlayerGameInput] = []
@@ -194,7 +200,7 @@ def build_pipeline(
         rows.append(_player_row(quarantined_game, candidate_count, 10))
 
     games = regular_games + (quarantined_game,)
-    snapshot = NCAABreakoutCalculator().calculate(2027, CUTOFF, games, rows)
+    snapshot = NCAABreakoutCalculator().calculate(2027, evaluation_cutoff, games, rows)
     names = tuple(
         AthleteDisplayName(
             athlete_id=athlete_id,
@@ -217,7 +223,7 @@ def build_pipeline(
         metadata=BreakoutLoadMetadata(
             provider="cbbd",
             season=2027,
-            evaluation_time=CUTOFF,
+            evaluation_time=evaluation_cutoff,
             latest_source_game_at=max(game.start_time for game in games),
             cutoff_semantics=(
                 "stored_observation_and_successful_audit_at_or_before_cutoff"
@@ -321,6 +327,7 @@ def breakout_api(
         return pipeline
 
     NCAABreakoutReadService.clear_cache()
+    monkeypatch.setattr(settings, "breakout_demo_snapshot", False)
     monkeypatch.setattr(
         NCAABreakoutReadService,
         "latest_complete_utc_cutoff",
@@ -342,6 +349,9 @@ def test_breakout_leaderboard_is_public_paginated_and_deterministic(
     assert full["metadata"]["methodology_version"] == METHODOLOGY_VERSION
     assert full["metadata"]["coverage_policy_version"] == COVERAGE_POLICY_VERSION
     assert full["metadata"]["snapshot_status"] == "COMPLETE"
+    assert full["metadata"]["is_demo_snapshot"] is False
+    assert full["metadata"]["cutoff_policy"] == "latest_completed_utc_day_only"
+    assert datetime.fromisoformat(full["metadata"]["evaluation_cutoff"]) == CUTOFF
     assert datetime.fromisoformat(
         full["metadata"]["latest_source_game_at"]
     ) == max(game.start_time for game in breakout_api.pipeline.inputs.games)
@@ -378,6 +388,69 @@ def test_breakout_leaderboard_is_public_paginated_and_deterministic(
     ]
     assert first["metadata"]["snapshot_id"] == second["metadata"]["snapshot_id"]
     assert breakout_api.calls == [(2027, CUTOFF)]
+
+
+def test_demo_snapshot_uses_a_shared_cutoff_and_preserves_scoring(
+    breakout_api,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = breakout_api.client
+    demo_pipeline = build_pipeline(evaluation_cutoff=DEMO_CUTOFF)
+
+    def calculate(self, season: int, evaluation_cutoff: datetime):
+        breakout_api.calls.append((season, evaluation_cutoff))
+        if evaluation_cutoff == DEMO_CUTOFF:
+            return demo_pipeline
+        return breakout_api.pipeline
+
+    monkeypatch.setattr(NCAABreakoutReadService, "_calculate_pipeline", calculate)
+    monkeypatch.setattr(settings, "breakout_demo_snapshot", True)
+
+    leaderboard_path = "/ncaa/breakouts?season=2027"
+    methodology_path = "/ncaa/breakouts/methodology?season=2027"
+    leaderboard_response = client.get(leaderboard_path)
+    assert leaderboard_response.status_code == 200
+    leaderboard = leaderboard_response.json()
+    athlete_id = leaderboard["items"][0]["athlete_id"]
+    player_path = f"/ncaa/players/{athlete_id}/breakout?season=2027"
+    detail_response = client.get(player_path)
+    methodology_response = client.get(methodology_path)
+    assert detail_response.status_code == methodology_response.status_code == 200
+
+    latest_source_game_at = max(game.start_time for game in demo_pipeline.inputs.games)
+    for metadata in (
+        leaderboard["metadata"],
+        detail_response.json()["metadata"],
+        methodology_response.json(),
+    ):
+        assert metadata["is_demo_snapshot"] is True
+        assert metadata["cutoff_policy"] == "fixed_demo_snapshot_utc"
+        assert datetime.fromisoformat(metadata["evaluation_cutoff"]) == DEMO_CUTOFF
+        assert datetime.fromisoformat(metadata["latest_source_game_at"]) == latest_source_game_at
+
+    for path in (leaderboard_path, player_path, methodology_path):
+        response = client.get(f"{path}&evaluation_cutoff=2026-12-14T12:00:00Z")
+        assert response.status_code == 400
+
+    explicit_demo_date = NCAABreakoutReadService(
+        db_session,
+        evaluation_cutoff=DEMO_CUTOFF,
+    ).leaderboard(season=2027, limit=25, offset=0)
+    assert explicit_demo_date.metadata.is_demo_snapshot is False
+    assert explicit_demo_date.model_dump(mode="json")["items"] == leaderboard["items"]
+    assert (
+        explicit_demo_date.metadata.input_fingerprint
+        == leaderboard["metadata"]["input_fingerprint"]
+    )
+
+    explicit_other_date = NCAABreakoutReadService(
+        db_session,
+        evaluation_cutoff=CUTOFF,
+    ).methodology(season=2027)
+    assert explicit_other_date.is_demo_snapshot is False
+    assert explicit_other_date.evaluation_cutoff == CUTOFF
+    assert breakout_api.calls == [(2027, DEMO_CUTOFF), (2027, CUTOFF)]
 
 
 def test_breakout_filters_apply_after_scoring_without_changing_results(

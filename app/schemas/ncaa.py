@@ -458,6 +458,7 @@ class NCAABreakoutMetadataResponse(BaseModel):
     season: int
     evaluation_cutoff: datetime
     latest_source_game_at: datetime | None
+    is_demo_snapshot: bool = False
     cutoff_policy: str
     cutoff_semantics: str
     pipeline_status: NCAABreakoutPipelineStatus
@@ -542,6 +543,8 @@ class NCAABreakoutMethodologyResponse(BaseModel):
     coverage_policy_version: str
     season: int
     evaluation_cutoff: datetime
+    latest_source_game_at: datetime | None = None
+    is_demo_snapshot: bool = False
     pipeline_status: NCAABreakoutPipelineStatus
     snapshot_id: str | None
     available_seasons: list[int]

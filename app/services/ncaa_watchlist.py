@@ -184,6 +184,7 @@ def list_ncaa_watchlist(
                     NCAAWatchlistBreakoutSummaryResponse(
                         season=season,
                         evaluation_cutoff=breakout_service.evaluation_cutoff,
+                        is_demo_snapshot=breakout_service.is_demo_snapshot,
                         eligibility_status=breakout.eligibility_status,
                         eligibility_class=breakout.eligibility_class,
                         score_status=breakout.score_status,

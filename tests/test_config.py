@@ -33,6 +33,32 @@ def test_database_url_is_required_outside_development(monkeypatch: pytest.Monkey
         _ = settings.database_url
 
 
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [(None, False), ("false", False), ("true", True)],
+)
+def test_breakout_demo_snapshot_is_explicitly_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+    configured: str | None,
+    expected: bool,
+) -> None:
+    if configured is None:
+        monkeypatch.delenv("BREAKOUT_DEMO_SNAPSHOT", raising=False)
+    else:
+        monkeypatch.setenv("BREAKOUT_DEMO_SNAPSHOT", configured)
+
+    assert Settings().breakout_demo_snapshot is expected
+
+
+def test_breakout_demo_snapshot_rejects_invalid_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BREAKOUT_DEMO_SNAPSHOT", "yes")
+
+    with pytest.raises(ValueError, match="BREAKOUT_DEMO_SNAPSHOT"):
+        Settings()
+
+
 def test_database_pool_configuration_uses_bounded_environment_values(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

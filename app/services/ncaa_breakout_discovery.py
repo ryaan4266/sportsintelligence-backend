@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from threading import RLock
 from time import monotonic
@@ -13,6 +13,7 @@ from typing import Literal
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.schemas.ncaa import (
     NCAABreakoutCohortResponse,
     NCAABreakoutConfidenceResponse,
@@ -60,6 +61,10 @@ RESEARCH_STATUS = (
     "it is not an independently validated prediction model."
 )
 CUTOFF_POLICY = "latest_completed_utc_day_only"
+DEMO_SNAPSHOT_CUTOFF = datetime.combine(
+    date(2026, 12, 13), time.max, tzinfo=timezone.utc
+)
+DEMO_SNAPSHOT_CUTOFF_POLICY = "fixed_demo_snapshot_utc"
 FILTERING_POLICY = (
     "The complete season cohort is scored first. Filters and pagination are applied "
     "after scoring and never change ranks, percentiles, tiers, or explanations."
@@ -119,11 +124,15 @@ class NCAABreakoutReadService:
         evaluation_cutoff: datetime | None = None,
     ) -> None:
         self.session = session
-        self.evaluation_cutoff = (
-            self._normalize_cutoff(evaluation_cutoff)
-            if evaluation_cutoff is not None
-            else self.latest_complete_utc_cutoff()
+        self.is_demo_snapshot = (
+            evaluation_cutoff is None and settings.breakout_demo_snapshot
         )
+        if evaluation_cutoff is not None:
+            self.evaluation_cutoff = self._normalize_cutoff(evaluation_cutoff)
+        elif self.is_demo_snapshot:
+            self.evaluation_cutoff = DEMO_SNAPSHOT_CUTOFF
+        else:
+            self.evaluation_cutoff = self.latest_complete_utc_cutoff()
 
     @classmethod
     def clear_cache(cls) -> None:
@@ -255,6 +264,8 @@ class NCAABreakoutReadService:
             coverage_policy_version=COVERAGE_POLICY_VERSION,
             season=season,
             evaluation_cutoff=metadata.evaluation_cutoff,
+            latest_source_game_at=metadata.latest_source_game_at,
+            is_demo_snapshot=metadata.is_demo_snapshot,
             pipeline_status=metadata.pipeline_status,
             snapshot_id=metadata.snapshot_id,
             available_seasons=list(SUPPORTED_BREAKOUT_SEASONS),
@@ -264,7 +275,7 @@ class NCAABreakoutReadService:
                 "Identify credible improvement over a player's own non-overlapping "
                 "baseline while retaining a current-quality floor."
             ),
-            cutoff_policy=CUTOFF_POLICY,
+            cutoff_policy=metadata.cutoff_policy,
             public_historical_cutoffs="not_available",
             component_weights={
                 "improvement": float(config.improvement_weight),
@@ -637,9 +648,8 @@ class NCAABreakoutReadService:
             maximum_score=NCAABreakoutReadService._number(summary.maximum_score),
         )
 
-    @classmethod
     def _metadata(
-        cls,
+        self,
         context: _BreakoutContext,
     ) -> NCAABreakoutMetadataResponse:
         pipeline = context.pipeline
@@ -651,7 +661,10 @@ class NCAABreakoutReadService:
             season=load.season,
             evaluation_cutoff=load.evaluation_time,
             latest_source_game_at=load.latest_source_game_at,
-            cutoff_policy=CUTOFF_POLICY,
+            is_demo_snapshot=self.is_demo_snapshot,
+            cutoff_policy=(
+                DEMO_SNAPSHOT_CUTOFF_POLICY if self.is_demo_snapshot else CUTOFF_POLICY
+            ),
             cutoff_semantics=load.cutoff_semantics,
             pipeline_status=pipeline.status,
             snapshot_status=snapshot.snapshot_status if snapshot is not None else None,
@@ -664,7 +677,7 @@ class NCAABreakoutReadService:
             qualifying_population_rows=(
                 snapshot.qualifying_population_rows if snapshot is not None else 0
             ),
-            cohort=cls._cohort(pipeline.summary),
+            cohort=self._cohort(pipeline.summary),
             game_exclusion_counts=dict(load.game_exclusion_counts),
             known_quarantined_games=len(load.known_quarantined_game_ids),
             known_partial_games=len(load.known_partial_game_ids),
@@ -678,7 +691,7 @@ class NCAABreakoutReadService:
             research_status=RESEARCH_STATUS,
             filtering_policy=FILTERING_POLICY,
             team_filter_semantics=TEAM_FILTER_SEMANTICS,
-            team_options=cls._team_options(context),
+            team_options=self._team_options(context),
             provenance_limitation=load.historical_availability_note,
         )
 

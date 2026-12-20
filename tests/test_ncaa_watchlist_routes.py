@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.models import (
     NCAAAthlete,
     NCAARosterMembership,
@@ -213,15 +214,25 @@ def test_invalid_and_missing_athletes_are_safe(
     ).status_code == 400
 
 
+@pytest.mark.parametrize("is_demo_snapshot", [False, True])
 def test_breakout_summary_is_bulk_composed_and_outage_does_not_hide_saves(
     client: TestClient,
     db_session: Session,
     monkeypatch: pytest.MonkeyPatch,
+    is_demo_snapshot: bool,
 ) -> None:
     athlete, _, team = _seed_ncaa(db_session)
     headers = _auth_headers(client, "owner@example.com")
     assert client.put(f"/ncaa/watchlist/{athlete.id}", headers=headers).status_code == 201
     calls: list[tuple[int, ...]] = []
+    latest_cutoff = datetime(2026, 12, 19, 23, 59, 59, 999999, tzinfo=timezone.utc)
+    demo_cutoff = datetime(2026, 12, 13, 23, 59, 59, 999999, tzinfo=timezone.utc)
+    monkeypatch.setattr(settings, "breakout_demo_snapshot", is_demo_snapshot)
+    monkeypatch.setattr(
+        NCAABreakoutReadService,
+        "latest_complete_utc_cutoff",
+        staticmethod(lambda reference_time=None: latest_cutoff),
+    )
 
     def summaries(self, *, season: int, athlete_ids: list[int]):
         calls.append(tuple(athlete_ids))
@@ -267,6 +278,9 @@ def test_breakout_summary_is_bulk_composed_and_outage_does_not_hide_saves(
     summary = page.json()["items"][0]["breakout_summary"]
     assert summary["score"] == 72.5
     assert summary["confidence"]["level"] == "medium"
+    assert summary["is_demo_snapshot"] is is_demo_snapshot
+    expected_cutoff = demo_cutoff if is_demo_snapshot else latest_cutoff
+    assert datetime.fromisoformat(summary["evaluation_cutoff"]) == expected_cutoff
 
     def unavailable(self, **kwargs):
         raise BreakoutReadUnavailable("do not expose raw details")

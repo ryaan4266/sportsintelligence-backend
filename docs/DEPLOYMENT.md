@@ -92,6 +92,14 @@ source result at the same fixed evaluation cutoff. Use that cutoff to reproduce 
 test with the stored games. A public request evaluated at a later date can have a
 different cohort as those games age out of the model's evaluation windows.
 
+To serve the local demo, start the API with `DATABASE_URL` set to the scratch
+database URL and `BREAKOUT_DEMO_SNAPSHOT=true`. Breakout uses the end of
+December 13, 2026 UTC as its evaluation cutoff. The leaderboard and player
+detail label it as a historical demo and show the latest stored game used by
+the evaluation. Watchlist summaries label the same cutoff. The scoring rules
+are identical in both modes. When the setting is omitted or `false`, the API
+uses the latest completed UTC day.
+
 The local smoke copy contained 8,102 games, 167,557 player-game rows, and 75
 referenced sync runs. For season 2027 at the December 13, 2026 UTC cutoff, both
 databases scored 752 athletes and returned identical first-page results and input

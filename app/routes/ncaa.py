@@ -63,7 +63,7 @@ def _reject_breakout_cutoff(evaluation_cutoff: datetime | None) -> None:
             status_code=400,
             detail=(
                 "Public historical evaluation cutoffs are unavailable; omit "
-                "evaluation_cutoff to use the latest completed UTC day"
+                "evaluation_cutoff to use the server-configured cutoff"
             ),
         )
 
