@@ -17,6 +17,7 @@ from app.schemas.ncaa import (
 class NCAAWatchlistBreakoutSummaryResponse(BaseModel):
     season: int
     evaluation_cutoff: datetime
+    is_demo_snapshot: bool = False
     eligibility_status: NCAABreakoutEligibilityStatus
     eligibility_class: NCAABreakoutEligibilityClass
     score_status: NCAABreakoutScoreStatus
