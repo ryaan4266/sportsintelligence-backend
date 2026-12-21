@@ -59,6 +59,40 @@ def test_breakout_demo_snapshot_rejects_invalid_setting(
         Settings()
 
 
+@pytest.mark.parametrize(
+    ("environment", "configured", "expected"),
+    [
+        ("development", None, True),
+        ("test", None, True),
+        ("production", None, False),
+        ("staging", None, False),
+        ("production", "true", True),
+        ("development", "false", False),
+    ],
+)
+def test_accounts_default_off_in_production(
+    monkeypatch: pytest.MonkeyPatch,
+    environment: str,
+    configured: str | None,
+    expected: bool,
+) -> None:
+    monkeypatch.setenv("APP_ENV", environment)
+    monkeypatch.setenv("JWT_SECRET_KEY", "x" * 32)
+    if configured is None:
+        monkeypatch.delenv("PUBLIC_ACCOUNTS_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("PUBLIC_ACCOUNTS_ENABLED", configured)
+
+    assert Settings().public_accounts_enabled is expected
+
+
+def test_accounts_reject_invalid_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PUBLIC_ACCOUNTS_ENABLED", "yes")
+
+    with pytest.raises(ValueError, match="PUBLIC_ACCOUNTS_ENABLED"):
+        Settings()
+
+
 def test_database_pool_configuration_uses_bounded_environment_values(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
