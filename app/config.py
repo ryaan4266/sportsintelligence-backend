@@ -9,6 +9,13 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
+def _boolean_setting(name: str, *, default: bool) -> bool:
+    value = os.getenv(name, str(default)).strip().lower()
+    if value not in {"true", "false"}:
+        raise ValueError(f"{name} must be true or false")
+    return value == "true"
+
+
 def _bounded_int_setting(
     name: str,
     default: int,
@@ -54,12 +61,12 @@ def _origin_setting(name: str, default: str) -> str:
 class Settings:
     def __init__(self) -> None:
         self.environment = os.getenv("APP_ENV", "development")
-        breakout_demo_snapshot = (
-            os.getenv("BREAKOUT_DEMO_SNAPSHOT", "false").strip().lower()
+        self.breakout_demo_snapshot = _boolean_setting(
+            "BREAKOUT_DEMO_SNAPSHOT", default=False
         )
-        if breakout_demo_snapshot not in {"true", "false"}:
-            raise ValueError("BREAKOUT_DEMO_SNAPSHOT must be true or false")
-        self.breakout_demo_snapshot = breakout_demo_snapshot == "true"
+        self.public_accounts_enabled = _boolean_setting(
+            "PUBLIC_ACCOUNTS_ENABLED", default=self.environment in {"development", "test"}
+        )
         self.frontend_url = _origin_setting(
             "FRONTEND_URL",
             "http://localhost:5173",

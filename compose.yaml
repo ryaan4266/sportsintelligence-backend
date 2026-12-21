@@ -28,6 +28,7 @@ services:
       APP_ENV: production
       DATABASE_URL: postgresql://athena:${ATHENA_POSTGRES_PASSWORD}@db:5432/athena_sports
       FRONTEND_URL: ${ATHENA_PUBLIC_ORIGIN:-http://localhost:8080}
+      PUBLIC_ACCOUNTS_ENABLED: ${ATHENA_PUBLIC_ACCOUNTS_ENABLED:-true}
       JWT_SECRET_KEY: ${ATHENA_JWT_SECRET_KEY:?Set ATHENA_JWT_SECRET_KEY in .env.compose}
       JWT_ALGORITHM: HS256
       JWT_ACCESS_TOKEN_EXPIRE_MINUTES: ${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-30}
@@ -66,6 +67,7 @@ services:
       dockerfile: Dockerfile
       args:
         VITE_API_BASE_URL: /api
+        VITE_PUBLIC_ACCOUNTS_ENABLED: ${ATHENA_PUBLIC_ACCOUNTS_ENABLED:-true}
     restart: unless-stopped
     ports:
       - "${ATHENA_HTTP_PORT:-8080}:8080"

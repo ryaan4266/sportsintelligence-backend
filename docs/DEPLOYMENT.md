@@ -1,35 +1,35 @@
 # Athena deployment preparation
 
 This guide prepares a zero-dollar public demonstration. It does not authorize a
-deployment, GitHub push, provider request, or upload of the local database. Free-plan
-facts were checked against official provider documentation on 2026-12-13 and must be
-rechecked immediately before account creation.
+deployment, GitHub push, provider request, or upload of the local database. Confirm
+free-plan availability, billing, and deployment settings in the real accounts before
+creating resources. The limits below are from the linked official documentation.
 
 ## Recommended demonstration architecture
 
 | Layer | Candidate | Why | Important free-tier limits |
 | --- | --- | --- | --- |
-| Static frontend | Cloudflare Pages | HTTPS, custom domains, SPA assets, no runtime needed | 500 builds/month, one concurrent build, 20-minute build limit, 20,000 files, 25 MiB/file |
-| FastAPI | Render Free web service | Docker support, managed TLS, health checks, no card required | 512 MB RAM, about 0.1 CPU, 750 hours/month, sleeps after 15 minutes, ephemeral disk, bandwidth/build quotas |
-| PostgreSQL | Neon Free | Persistent PostgreSQL, pooled TLS URL, no card required | 1 GB/project, 100 CU-hours/month, 5 GB egress, scale-to-zero after five minutes |
+| Static frontend | Cloudflare Pages Free, Direct Upload | Prebuilt assets on a managed HTTPS `pages.dev` URL | 1,000 files per dashboard upload or 20,000 via Wrangler, 25 MiB per file |
+| FastAPI | Render Hobby, one Free Docker web service | Managed HTTPS `onrender.com` URL | 512 MB RAM, 0.1 CPU, 750 instance hours/month per workspace, 5 GB outbound, 500 build minutes, 15-minute idle sleep and roughly one-minute wakeup |
+| PostgreSQL | Neon Free, one separate demo project | Persistent PostgreSQL with pooled TLS | 1 GB storage, 100 CU-hours and 5 GB network transfer per project per month, five-minute scale-to-zero |
 
-Use no payment method. Under the strict $0 rule, a service should suspend at its free
-quota rather than charge. Render's free PostgreSQL is rejected because it expires
-after 30 days. Koyeb is rejected because its official onboarding requires a card
-authorization. GitHub Pages is a poor fit for an authenticated application and its
-terms discourage SaaS-style hosting. Vercel Hobby is limited to personal,
-non-commercial use.
+Use no payment method, trial, or paid add-on. Render can suspend free services at
+the bandwidth limit, block further builds at the build limit, and suspend free
+services for unusually heavy external database traffic. Check the actual workspace
+allowances and usage. Neon enforces its free limits. Leave a suspended service
+suspended rather than upgrade it. Static Pages asset requests are free. Use one
+Direct Upload project without Git integration or Functions.
 
 Official references:
 
-- [Cloudflare plans](https://www.cloudflare.com/plans/)
+- [Cloudflare Pages Free](https://www.cloudflare.com/products/pages/)
+- [Cloudflare Direct Upload](https://developers.cloudflare.com/pages/get-started/direct-upload/)
 - [Cloudflare Pages limits](https://developers.cloudflare.com/pages/platform/limits/)
 - [Cloudflare Pages Functions pricing](https://developers.cloudflare.com/pages/functions/pricing/)
 - [Render free services](https://render.com/docs/free)
 - [Render pricing](https://render.com/pricing)
-- [Neon free-plan FAQ](https://neon.com/faqs)
-- [GitHub Pages limits](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
-- [Vercel Hobby plan](https://vercel.com/docs/plans/hobby)
+- [Render deploys](https://render.com/docs/deploys)
+- [Neon plans](https://neon.com/docs/introduction/plans)
 
 This architecture is appropriate for a low-traffic portfolio demonstration, not a
 production service. Expect a Render cold start and possibly a second Neon wakeup.
@@ -115,10 +115,58 @@ env -u PGSERVICE -u PGHOSTADDR dropdb --host=127.0.0.1 --port=5432 athena_demo_b
 unset ATHENA_DEMO_DATABASE_URL
 ```
 
-The local test authorizes local preparation only. Cloud hosting and dataset transfer
-require separate approval, including review of the exact user-free export for
-provider compliance. Validate the reference links, scoring cohort, and populated
-Breakout response for that approved export before enabling public registration.
+### Data approval and verification
+
+The copy workflow is loopback-only. It copies every row in its table allowlist.
+`--season` selects which cohort to verify. Review the exact candidate tables,
+columns, rows, and public endpoint responses before approving any transfer.
+
+| Feature | Tables and verified local-copy row counts |
+| --- | --- |
+| Player profiles, team/AP context, player rankings, Impact Score, and comparisons | `ncaa_seasons` (2), `ncaa_conferences` (32), `ncaa_teams` (828), `ncaa_team_seasons` (1,365), `ncaa_athletes` (15,357), `ncaa_roster_memberships` (11,226), `ncaa_player_season_stats` (10,010), `ncaa_ap_poll_snapshots` (23), `ncaa_ap_poll_rankings` (944) |
+| Breakout Discovery and player evidence | The directory above plus `ncaa_games` (8,102), `ncaa_player_game_stats` (167,557), `ncaa_external_player_identities` (15,357 sanitized links), `ncaa_data_sync_runs` (75 referenced provenance stubs) |
+| Accounts and watchlists if approved later | Empty `users` and `ncaa_watchlist_entries` tables from Alembic. Create only new demo accounts and watchlists. |
+
+Team presentation currently consists of team filters, affiliations, and AP context.
+The schema migrations create empty tables for unrelated data. Keep all source account
+records, watchlists, credentials, captures, discrepancy records, and backup files out
+of any demo transfer. Preserve canonical IDs, game values, and verification times in
+the approved data so provenance checks and the historical cohort match.
+
+The acceptance run must independently reproduce all of these results:
+
+- Season 2027, evaluation cutoff `2026-12-13T23:59:59.999999Z`.
+- Latest stored source game `2026-12-03T23:00:00Z` and 752 scored athletes.
+- The full ordered top 25 matches the verified source. During approved staging,
+  retain a private digest of those rows for the post-transfer comparison.
+- Input fingerprint
+  `52b5e5a03a1e649e864b27daa7a531928188f0443c1a7558112729efd467ab52`.
+
+CBBD permits private normalized storage, reasonable factual displays within an
+application, and publication of independently derived rankings and analyses. Its
+terms restrict bulk transfers to third parties for their use, database mirrors,
+substitute APIs, and direct access to stored raw responses. Sanitizing a table does
+not remove those restrictions. Keep the cloud database private to the operator and
+application roles. The current public routes return paginated discovery and derived
+rankings, individual product views, and comparisons of up to three selections. They
+have no game-box feed, raw-response, or bulk export route. Confirm the proposed
+factual fields and scope qualify as reasonable display, and check any applicable
+product-specific terms and third-party rights for names and marks. Seek written
+clarification before transfer or launch if rights or scope are unresolved. Present
+the results as Athena analytics using college basketball data, without implying
+official NCAA endorsement. [CBBD Terms of Use](https://www.collegebasketballdata.com/terms)
+
+## Public account choice
+
+Choose a read-only launch for the portfolio. Visitors can open profiles, rankings,
+comparisons, and the historical Breakout snapshot without credentials. Unmount
+account and watchlist API routes and use a SQL-created runtime role with schema
+usage and `SELECT` on approved tables only. The comparison `POST` performs a read.
+
+An account-enabled launch requires separate approval, a frontend rebuild, deliberate
+backend opt-in, and grants limited to the new demo accounts and watchlists. Before
+enabling it, decide how to handle abuse, signup and sign-in limits, user privacy and
+deletion, and support. Keep the initial launch read-only.
 
 ## Backend configuration
 
@@ -129,23 +177,36 @@ Required secrets/settings:
 
 ```text
 APP_ENV=production
-DATABASE_URL=<Neon pooled postgresql URL with TLS>
+DATABASE_URL=<pooled Neon URL for the read-only runtime role>
 FRONTEND_URL=https://<approved-frontend-host>
+PUBLIC_ACCOUNTS_ENABLED=false
+BREAKOUT_DEMO_SNAPSHOT=true
 JWT_SECRET_KEY=<unique cryptographically random value, at least 32 characters>
 JWT_ALGORITHM=HS256
 JWT_ACCESS_TOKEN_EXPIRE_MINUTES=30
 DATABASE_POOL_SIZE=2
-DATABASE_MAX_OVERFLOW=1
+DATABASE_MAX_OVERFLOW=0
 DATABASE_POOL_TIMEOUT_SECONDS=30
 DATABASE_POOL_RECYCLE_SECONDS=1800
 WEB_CONCURRENCY=1
 LOG_LEVEL=info
 ```
 
-Do not configure `CBBD_API_KEY` for the public web service; ordinary application
-routes do not need it. Configure the Render health path as `/ready`. `/health` proves
-that the process is alive, while `/ready` verifies database access. Keep one worker
-because caches are process-local and the free CPU is constrained.
+Keep `BREAKOUT_DEMO_SNAPSHOT=true` only on the historical demo deployment. Store the
+database URL and JWT secret in Render's runtime settings. Use a pooled URL with
+`sslmode=verify-full`, trusted roots (`sslrootcert=system` with compatible libpq),
+and a bounded connection timeout such as `connect_timeout=10`. Check TLS from the
+actual runtime. Use a separate direct TLS admin URL from the operator's workstation
+for schema and approved data transfer. Give the runtime role no ownership or write
+grants. Keep the public service free of `CBBD_API_KEY`, ingestion, schedulers, and
+pre-deploy commands. [Neon TLS](https://neon.com/docs/connect/connect-securely) ·
+[Neon pooling](https://neon.com/docs/connect/connection-pooling)
+
+Use `/health` for recurring Render probes so they can check the process without
+keeping Neon awake. Check `/ready` manually during deployment acceptance and when
+diagnosing a database connection. Keep one worker because caches are process-local
+and the free CPU is constrained. Use the injected `PORT` and leave `ROOT_PATH` unset.
+[Render health checks](https://render.com/docs/health-checks)
 
 The container trusts forwarded headers because the approved hosting topology places a
 managed proxy in front of it. Do not expose the container directly to an untrusted
@@ -157,16 +218,13 @@ In the frontend repository:
 
 ```bash
 npm ci
-VITE_API_BASE_URL=https://<approved-backend-host> npm run build
+VITE_API_BASE_URL=https://<approved-backend-host> VITE_PUBLIC_ACCOUNTS_ENABLED=false npm run build
 ```
 
-Cloudflare Pages settings:
-
-```text
-Build command: npm run build
-Build output: dist
-Environment: VITE_API_BASE_URL=https://<approved-backend-host>
-```
+Build locally with Node 22, inspect `dist/`, and upload only that directory to the
+production branch of a new **Direct Upload** project after approval. Keep the project
+disconnected from Git and publish no preview branches. The `VITE_*` variables are
+public at build time. Keep database and JWT configuration out of them.
 
 Cloudflare Pages serves existing assets directly and uses its native SPA fallback
 for BrowserRouter deep links. Keep `dist/` free of a catch-all rewrite and a
@@ -192,22 +250,32 @@ docker compose --env-file .env.compose up -d
 Use unique local secrets. `docker compose down` preserves the named database volume;
 never add `--volumes` unless permanent deletion is explicitly authorized.
 
-## Release sequence requiring approval
+## Launch sequence and approval gates
 
-1. Accept the public commit-email privacy tradeoff or configure a GitHub noreply
-   address for future commits.
-2. Choose a source-code license (MIT for original code only, or retain all rights
-   reserved). Provider data and third-party marks remain excluded either way.
-3. Approve pushing the existing Athena branches to the two already-public GitHub
-   repositories.
-4. Review pull requests and merge them into each existing `main`.
-5. Create Cloudflare, Render, and Neon free services with no payment method.
-6. Run migrations against the new empty demonstration database.
-7. Separately approve and transfer the exact sanitized dataset after its local
-   Breakout smoke test passes.
-8. Verify asset delivery, SPA deep links, URLs, CORS, HTTPS, registration, account
-   isolation, watchlist persistence, freshness wording, and model-version labels.
-9. Add repository descriptions, topics, cross-links, and the live demo URL.
+1. Approve publication of the local Phase 9 commits. Push neutral branches, verify
+   CI, and obtain merge approval before changing either `main`.
+2. Approve resource creation and confirm Free or Hobby plans, no payment methods,
+   no trials, and available regions and quotas. Reserve the final Pages hostname
+   with an empty Direct Upload project. Verify Pages is offered in the account.
+   Create a separate Neon Free project. Choose a matching region, for example
+   Render Virginia with Neon AWS N. Virginia, subject to actual availability.
+3. Approve the exact sanitized payload and transfer after reviewing the terms and
+   staging locally. Apply Alembic `20261210_07` to the empty demo database with
+   the direct admin URL. If approved, create a private data-only custom-format dump
+   from the verified sanitized scratch database with explicit table filters. Inspect
+   its archive listing and checksum. Restore into the empty demo schema in one
+   transaction with error-on-failure and without source ownership or privileges.
+   Confirm counts, provenance, and the historical snapshot. Prepare the SQL-created
+   read-only runtime role and test the pooled TLS connection.
+4. Approve public launch before creating the Render service because its initial
+   build exposes the backend URL. Use the reviewed commit on `main`, one Free Docker
+   service, Auto-Deploy Off, and PR previews Off. Check `/health`, `/ready`, exact
+   CORS, disabled auth, and the historical snapshot before publishing the frontend.
+5. Build with the final Render HTTPS URL and upload `dist/` to Pages production.
+   Check TLS, deep links, generated assets, profiles, rankings, comparisons, both
+   snapshot date labels, and recovery after Render and Neon have idled. Confirm
+   real memory, latency, and quota use on the Free stack. Keep automated deploys,
+   previews, and public registration disabled.
 
 ## Troubleshooting
 
